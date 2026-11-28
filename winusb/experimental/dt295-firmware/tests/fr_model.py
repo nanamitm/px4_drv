@@ -126,13 +126,20 @@ class Machine:
                 self.ccr &= inst & 255
             elif top == 0x92:
                 r[j] |= r[i]
-            elif top in (0xe0, 0xe2, 0xe3, 0xee, 0xf0, 0xf2, 0xf3, 0xfe, 0xff):
+            elif top == 0x82:
+                r[j] &= r[i]
+                self.equal = r[j] == 0
+            elif top == 0xae:
+                # SUBN Rj,Ri: Ri - Rj、フラグは変えない。
+                r[j] = (r[j]-r[i]) & 0xffffffff
+            elif top in (0xe0, 0xe2, 0xe3, 0xe4, 0xe5, 0xee, 0xf0, 0xf2, 0xf3, 0xfe, 0xff):
                 disp = inst & 255
                 if disp & 128:
                     disp -= 256
                 condition = top & 15
                 take = condition == 0 or (condition == 2 and self.equal) or \
-                       (condition == 3 and not self.equal) or (condition == 14 and (self.less or self.equal)) or \
+                       (condition == 3 and not self.equal) or (condition == 4 and self.less) or \
+                       (condition == 5 and not self.less) or (condition == 14 and (self.less or self.equal)) or \
                        (condition == 15 and not (self.less or self.equal))
                 if take:
                     if top >= 0xf0:

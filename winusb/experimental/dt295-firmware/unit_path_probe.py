@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Receive PIX-DT295 TS through the unit 0x016 path instead of the main-CPU pump (diagnostic)."""
+# bulk_validate.pyと同じ起動、選局、取り込みリングの設定とTSの解析を使い、リングからEP 0x81へ
+# 運ぶ部分だけをユニット0x016のフィーダーに置き換える。--compare-pumpでは、同じチャンネルで
+# 主CPUのポンプの区間を先に受信し、2つの経路を同じ条件で比べる。
+#
+# 各区間の終わりに、ユニット、チャネル、EP、システムのビットを前像へ戻して照合し、次の区間は
+# 戻した状態から始める。戻せなかったものがあれば区間を失敗にし、USBの抜き差しを求める。
+import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+import json
+import math
+from pathlib import Path
+from threading import Event
+import time
+
+from aux_probe import image as auxiliary_image, run
+from boot_contract import inspect_build
+from boot_probe import open_device
+from bulk_validate import READ_SIZE, TRANSITION_SECONDS, analyze, channel_arg, pump
+from terrestrial_tune import transfers
+from ts_ring import RING, RING_SIZE, capture
+from unit_path import RECORD, SENT, UnitPath, image as feeder_image
+
+TIMEOUTS = (121, 1460)
+# 区間の終わりに、フィーダーが送り終えた分がEPから届くのを待つ時間の上限。
+QUIET_SECONDS = 2
+
+
+def feed(control, dest, seconds, start_ring, feeder, sample_hz):
+    """Run one capture through the unit path and return the bulk_validate-style samples."""
+    path = UnitPath(control, feeder, RING, RING_SIZE, dest)
+    path.prepare()
+    paused = Event()
+    cancelled = Event()
+    ready = Event()
+    start = time.monotonic()
+
+    def receive():
+        total = 0
+        samples = []
+        with (dest / 'bulk-ring.raw').open('wb') as stream:
+            ready.set()
+            while not cancelled.is_set():
+                try:
+                    data = control.bulk(READ_SIZE)
+                except OSError as error:
+                    if getattr(error, 'winerror', None) not in TIMEOUTS:
+                        raise
+                    data = b''
+                if data:
+                    stream.write(data)
+                    total += len(data)
+                    samples.append((total, time.monotonic() - start))
+                elif paused.is_set():
+                    # 停止と送出の確定を求めた後は、空の読み出し (ゼロ長のパケットか、パイプの
+                    # 期限の1秒) まで読んでから終える。送信中のEPへの読み出しを取り消すと、
+                    # 同じホストコントローラーの別の機器の転送が欠けることがある。
+                    break
+        return total, samples
+
+    samples = []
+    report = dict(sample_hz=sample_hz)
+    problems = []
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        incoming = None
+        try:
+            path.start()
+            incoming = executor.submit(receive)
+            if not ready.wait(1):
+                raise TimeoutError('USB reader did not start')
+            start = time.monotonic()
+            start_ring()
+            interval = 1 / sample_hz
+            next_sample = start
+            peak = 0
+            alive = None
+            with (dest / 'unit-path-samples.csv').open('w') as log:
+                log.write('seconds,sent,alive,write,read,pending\n')
+                while True:
+                    if incoming.done():
+                        incoming.result()
+                        raise OSError('USB reader ended while the unit path was active')
+                    now = time.monotonic()
+                    if now - start >= seconds:
+                        break
+                    if now >= next_sample:
+                        stats = path.stats()
+                        log.write(f"{now - start:.3f},{stats['sent']},{stats['alive']},"
+                                  f"{stats['write']},{stats['read']},{stats['pending']}\n")
+                        if stats['alive'] == alive:
+                            raise OSError('unit feeder stopped during the stream')
+                        alive = stats['alive']
+                        peak = max(peak, stats['pending'])
+                        next_sample += interval
+                    time.sleep(min(.01, max(0, next_sample - time.monotonic())))
+            report['ring_peak_pending'] = peak
+            report['ring_peak_ratio'] = round(peak / RING_SIZE, 4)
+            if not path.pause():
+                raise OSError('unit feeder did not answer the stop request')
+            # 一杯になっていない最後のパケットを送らせてから、読み出しの終わりを待つ。
+            path.commit()
+            report['sent_records'] = path.get(SENT)
+            paused.set()
+            total, samples = incoming.result(timeout=QUIET_SECONDS + 2)
+            report['received_bytes'] = total
+            # 送ったレコードはすべて1度だけ届く。ゼロ長のパケットは数に入らない。
+            if total != report['sent_records'] * RECORD:
+                problems.append(f"received {total} bytes for {report['sent_records']} records")
+        finally:
+            cancelled.set()
+            paused.set()
+            # EPの設定を戻す前に、読み出しのスレッドが終わる (パイプの期限は1秒) のを待つ。
+            if incoming is not None:
+                try:
+                    incoming.exception(timeout=QUIET_SECONDS + 2)
+                except FutureTimeout:  # Python 3.10ではTimeoutErrorと別のクラス
+                    problems.append('USB reader did not finish before restoration')
+            problems += path.restore()
+            report['problems'] = problems
+            (dest / 'unit-path.json').write_text(json.dumps(report, indent=2) + '\n')
+            print('unit_path_report=' + json.dumps(report), flush=True)
+    if problems:
+        raise OSError('unit path failed: ' + '; '.join(problems))
+    if not samples:
+        raise OSError('no TS arrived through the unit path')
+    with (dest / 'bulk-timing.csv').open('w') as log:
+        log.write('bytes,seconds\n')
+        log.writelines(f'{offset},{elapsed:.6f}\n' for offset, elapsed in samples)
+    return samples
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('interface')
+    parser.add_argument('auxiliary_build', type=Path)
+    parser.add_argument('bulk_build', type=Path)
+    parser.add_argument('feeder_build', type=Path)
+    parser.add_argument('init_trace', type=Path)
+    parser.add_argument('evidence', type=Path)
+    parser.add_argument('--channels', nargs='+', type=channel_arg, required=True)
+    parser.add_argument('--seconds', type=float, default=5)
+    parser.add_argument('--long-seconds', type=float, default=0,
+                        help='additional unit-path receive on the last channel (e.g. 1800)')
+    parser.add_argument('--compare-pump', action='store_true',
+                        help='receive each channel through the main-CPU pump first')
+    parser.add_argument('--sample-hz', type=float, default=2,
+                        help='how often to read the feeder counters and ring offsets')
+    args = parser.parse_args()
+    if (not math.isfinite(args.seconds) or args.seconds <= TRANSITION_SECONDS
+            or not math.isfinite(args.long_seconds)
+            or (args.long_seconds != 0 and args.long_seconds <= TRANSITION_SECONDS)):
+        parser.error('capture durations must exceed one second (zero disables the additional receive)')
+    if not math.isfinite(args.sample_hz) or not 0.1 <= args.sample_hz <= 20:
+        parser.error('--sample-hz must be between 0.1 and 20')
+
+    rows = [json.loads(line) for line in args.init_trace.read_text().splitlines()]
+    auxiliary = auxiliary_image(args.auxiliary_build)
+    feeder = feeder_image(args.feeder_build, RING, RING_SIZE)
+    inspect_build(args.bulk_build)
+    manifest = json.loads((args.bulk_build / 'manifest.json').read_text(encoding='utf-8'))
+    if 'bulk_pump.c' not in manifest.get('sources', {}):
+        parser.error('bulk build must be generated with build.py --bulk')
+    args.evidence.mkdir(parents=True)
+    index = 0
+    results = []
+    long_capture = None
+
+    def receive_segment(channel, tune_seconds):
+        nonlocal index, long_capture
+        index += 1
+        locked_at = time.monotonic()
+
+        def segment(name, seconds, tuned, unit):
+            dest = args.evidence / name
+            dest.mkdir()
+            setup_seconds = None
+
+            def receive(start_ring):
+                nonlocal setup_seconds
+                if tuned is not None:
+                    setup_seconds = time.monotonic() - locked_at + tuned
+                if unit:
+                    return feed(control, dest, seconds, start_ring, feeder, args.sample_hz)
+                return pump(control, dest, seconds, start_ring)
+
+            samples = capture(control, args.bulk_build, dest, receive)
+            return dest, channel, samples, seconds, tuned, setup_seconds
+
+        label = channel.label.lower()
+        modes = (('pump', False), ('unit', True)) if args.compare_pump else (('unit', True),)
+        for mode, unit in modes:
+            # 2つ目の区間はロックから時間がたっているため、選局からの時間は記録しない。
+            captured = segment(f'{index:02d}-{label}-{mode}', args.seconds,
+                               tune_seconds if mode == modes[0][0] else None, unit)
+            passed = analyze(*captured)
+            results.append(dict(segment=captured[0].name, mode=mode, passed=passed))
+            if not passed:
+                raise OSError(f'{captured[0].name} failed TS validation')
+        if index == len(args.channels) and args.long_seconds:
+            long_capture = segment(f'long-{label}-unit', args.long_seconds, None, True)
+
+    try:
+        with open_device(args.interface, bulk_input=True) as control:
+            run(control, auxiliary, args.evidence, 7,
+                transfers(rows, args.evidence, args.channels, receive_segment))
+        print('session_restore=verified', flush=True)
+        if long_capture is not None:
+            passed = analyze(*long_capture)
+            results.append(dict(segment=long_capture[0].name, mode='unit', passed=passed))
+            if not passed:
+                raise OSError(f'{long_capture[0].name} failed TS validation')
+    finally:
+        (args.evidence / 'summary.json').write_text(json.dumps(results, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -157,3 +157,36 @@ TSIDは受信地域の値を指定します。各短区間のPATを照合して�
 ```powershell
 python bulk_validate.py $interface $auxiliaryBuild $bulkBuild $initTrace $evidence --channels BS01:16400 CS02:24608 13:31761 BS01:16400 --seconds 5
 ```
+
+### ユニット0x016のTS経路の診断
+
+主CPUのポンプは、ホストの要求に応答している間だけリングからEPのFIFOへTSを写すため、要求の往復の間は送出が止まり、同じ制御ロックを使うカード通信とC/Nの読み出しも待たされます。`unit_path_probe.py` は、この部分をユニット0x016のFRコアで動かすフィーダー (`unit_feeder.s`) と、ストリームのチャネル0、DMAモードのEP `0x81` に置き換えて受信し、主CPUを通さない経路の可否を確かめる診断です。ユニットのレジスターの位置と値、チャネルとEPの設定、経路を開く3つのシステムのビットは、[smpn2/pix-dt295](https://github.com/smpn2/pix-dt295)（MIT）の `docs/device.md` と `docs/raw-ts.md` に記載された同氏の実機確認によります。このリポジトリの検証環境では未確認です。
+
+フィーダーは `build_unit_feeder.py` で作ります。GCCは不要で、FR向けのBinutilsだけを使います。リング長は `ts_ring.py` の値で組み込まれ、プローブは別の値で作ったイメージを受け付けません。
+
+```powershell
+python build_unit_feeder.py --out build/unit-feeder
+python unit_path_probe.py $interface $auxiliaryBuild $bulkBuild build/unit-feeder $initTrace $evidence --channels 13:31761 --seconds 30 --compare-pump
+```
+
+起動、選局、取り込みリングの設定、TSの解析は `bulk_validate.py` と同じで、引数にフィーダーのビルドが加わります。`--compare-pump` を付けると、各チャンネルで主CPUのポンプの区間を先に受信し、同じ条件で2つの経路を比べられます。各区間の `analysis.json` の形式は `bulk_validate.py` と同じです。フィーダーの区間には次のファイルも作られます。
+
+| ファイル | 内容 |
+|---|---|
+| `unit-path.json` | フィーダーの送出レコード数、受信バイト数、リングの未送出量の最大値と比率、復元の問題 |
+| `unit-path-samples.csv` | `--sample-hz` (既定2) ごとの送出数、周回カウンター、リングの書き込み・読み出し位置、未送出量 |
+| `unit-path-before.json` | 開始前に保存したユニット、チャネル、EP、システムのビットの前像 |
+| `unit-path-restore.json` | 復元後の照合で値が一致しなかったもの |
+
+フィーダーが送ったレコードは、すべて1度だけEP `0x81` に届く必要があります。受信バイト数が送出レコード数 × 192と一致しない区間は失敗になります。
+
+開始前に、ユニット0x016のリセット語が電源投入直後の値 (`000200ff 01000000`) であること、EP `0x81` がDMAモードでないこと、USBのバイトイネーブルが既定の `0xf` であることを照合し、異なる場合は何も書かずに中止します。区間の終わりには、フィーダーの停止、システムのビット、チャネルとEP、ユニットの設定、コアの保持とRAM・ベクターの順に戻し、すべてを読み戻して照合します。1つの段階が失敗しても残りの段階は続け、戻せなかったものを記録して区間を失敗にします。この場合は対象機器をUSBから抜き差ししてから次の試験を行ってください。次の区間は、戻した状態からもう一度開始するため、USBの抜き差しを挟まない再開始の確認も兼ねます。
+
+`0xf1010c` のbit 3はUSB全体を止めるため、このプローブは変更しません。取り込みのリングは `ts_ring.py` と同じ192 KiBで、ホストの読み出しが止まったときの余裕は主CPUのポンプと変わりません。この診断は、リングの容量ではなく、主CPUを通さない転送の成否と、要求の往復による送出の停止がなくなるかを比べるためのものです。
+
+`tests/test_unit_feeder.py` は `unit_feeder.s` を `tests/fr_asm.py` の限定アセンブラーで組み、読み出し器2とエンジンを即座に完了する最小の模型と合わせて命令モデルで実行します。レコードの順序、リング端の折り返し、世代の切り替え、停止の応答を確認しますが、ユニット上での実行、転送の内容と所要時間、バスの競合は再現しません。`--binary` にGNU asで作った `unit_feeder.bin` を渡すと、限定アセンブラーの結果とバイト単位で一致することも確認します。`tests/test_unit_path.py` は0xBCのバンク窓とユニットの応答だけを模した偽の機器で、開始と復元の手順、前像の照合、復元の網羅を確認します。
+
+```powershell
+python tests/test_unit_feeder.py --binary build/unit-feeder/unit_feeder.bin -v
+python tests/test_unit_path.py -v
+```
