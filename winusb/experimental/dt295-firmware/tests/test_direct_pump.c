@@ -20,9 +20,17 @@ static void card_write(uint32_t address, uint32_t value);
 #define DTP_FIFO_WRITE(word) fifo_write(word)
 #define DTP_I2C_READ(address) i2c_read(address)
 #define DTP_I2C_WRITE(address, value) i2c_write(address, value)
+/* 段から読む形も同じ試験で確かめる。要求の word 9 が 0 の間は、既定のビルドと同じリングの読み出し。 */
+#ifndef DTP_PUMP_TEST_DEFAULT
+#define DTP_STAGED
+#endif
 #include "../direct_pump.c"
 
 static uint32_t ring[RING_SIZE / 4];
+#ifdef DTP_STAGED
+static uint32_t stage[STAGE_SLOTS * 512 / 4], stage_head, stage_tail_word;
+static unsigned limit_writes;
+#endif
 static uint32_t producer, limit, select_reg, fifo_status, run = 0x02000000;
 static uint8_t output[512 * 512];
 static unsigned written;
@@ -33,6 +41,16 @@ static uint32_t *mmio(uint32_t address)
 {
     if (address >= RING_BASE && address < RING_BASE + RING_SIZE)
         return &ring[(address - RING_BASE) / 4];
+#ifdef DTP_STAGED
+    if (address >= STAGE_MAIN && address < STAGE_MAIN + sizeof(stage))
+        return &stage[(address - STAGE_MAIN) / 4];
+    if (address == STAGE_HEAD)
+        return &stage_head;
+    if (address == STAGE_TAIL)
+        return &stage_tail_word;
+    if (address == LIMIT)
+        ++limit_writes;
+#endif
     switch (address) {
     case PRODUCER: return &producer;
     case LIMIT: return &limit;
@@ -327,6 +345,116 @@ static void card_fifo(void)
     }
 }
 
+#ifdef DTP_STAGED
+/* 補助コアの先読みの模型: リングの塊 first から count 個を、塊の番号の下位 3 ビットの枠へ写す。 */
+static void stage_fill(unsigned first, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned burst = (first + i) % RING_BURSTS;
+        memcpy(&stage[(burst & (STAGE_SLOTS - 1)) * 128], &ring[burst * 128], 512);
+    }
+}
+
+static void staged_request(uint32_t *packet, uint32_t cursor, uint32_t budget, uint32_t state)
+{
+    memset(packet, 0, 64);
+    packet[2] = 4;
+    packet[6] = cursor;
+    packet[7] = budget;
+    packet[8] = state;
+    packet[9] = 1;
+    fifo_status = 4;
+    select_reg = 15;
+    written = 0;
+}
+
+/* 段から読んでも、リングから読む場合と同じTSを出し、読み出し位置には触れない。 */
+static void staged_matches_ring(void)
+{
+    const unsigned payload_size = RING_SIZE / 192 * 188;
+    const unsigned offsets[] = {0, 1, 7, 61, 130, 191};
+    for (unsigned k = 0; k < sizeof(offsets) / sizeof(*offsets); ++k) {
+        populate(offsets[k]);
+        memset(stage, 0, sizeof(stage));
+        stage_head = stage_tail_word = 0;
+        limit_writes = 0;
+        uint32_t cursor = 0, state = UNALIGNED;
+        unsigned delivered = 0;
+        for (unsigned n = 0; n < 40; ++n) {
+            /* 補助コアは空いた枠を埋め、段を 8 枠まで先に写す。 */
+            stage_fill(stage_head, stage_tail_word + STAGE_SLOTS - stage_head);
+            stage_head = stage_tail_word + STAGE_SLOTS;
+            producer = (stage_head * 512 + 0x10000) % RING_SIZE;
+            uint32_t packet[16];
+            staged_request(packet, cursor, 4, state);
+            dtp_bulk_pump(packet);
+            assert(packet[2] == 0x80000004 && packet[5] == 24 && !packet[10]);
+            assert(packet[7] > 0 && written == packet[7] * 512 && select_reg == 15);
+            for (unsigned b = 0; b < written; ++b)
+                assert(output[b] == payload_byte((delivered + b) % payload_size));
+            delivered += written;
+            cursor = packet[6];
+            state = packet[11];
+            /* 返した枠の数は、カーソルのある塊の番号と一致する (リングの位置 0 から始めた世代)。 */
+            assert(stage_tail_word == cursor >> 9);
+            assert(stage_head - stage_tail_word <= STAGE_SLOTS);
+        }
+        assert(delivered >= 40 * 512);
+        assert(limit_writes == 0);
+    }
+}
+
+/* 段が空なら送らず誤りにもしない。段の枠の数が 8 を超えるのは異常として断る。 */
+static void staged_waits_and_rejects(void)
+{
+    populate(0);
+    memset(stage, 0, sizeof(stage));
+    stage_head = stage_tail_word = 0;
+    producer = 0x10000;
+    uint32_t packet[16];
+    staged_request(packet, 0, 4, 0);
+    dtp_bulk_pump(packet);
+    assert(packet[2] == 0x80000004 && !packet[10] && !packet[7] && !written);
+
+    /* 1 塊だけでは 512 バイトの送出と先読みの語に足りない。 */
+    stage_fill(0, 1);
+    stage_head = 1;
+    staged_request(packet, 0, 4, 0);
+    dtp_bulk_pump(packet);
+    assert(!packet[10] && !packet[7] && !written);
+
+    stage_head = STAGE_SLOTS + 1;
+    staged_request(packet, 0, 4, 0);
+    dtp_bulk_pump(packet);
+    assert(packet[10] == 3 && !packet[7] && !written);
+}
+
+/* リングの終わりを越えても、枠の対応と返す枠の数は途切れない。 */
+static void staged_wraps_at_the_ring_end(void)
+{
+    const unsigned payload_size = RING_SIZE / 192 * 188;
+    populate(0);
+    const unsigned record = RING_SIZE / 192 - 6;
+    const uint32_t cursor = record * 192;
+    const unsigned first = cursor >> 9;
+    memset(stage, 0, sizeof(stage));
+    stage_tail_word = 5000;
+    stage_fill(first, STAGE_SLOTS);
+    stage_head = stage_tail_word + STAGE_SLOTS;
+    producer = 0x10000;
+    limit_writes = 0;
+    uint32_t packet[16];
+    staged_request(packet, cursor, 4, 0);
+    dtp_bulk_pump(packet);
+    assert(!packet[10] && packet[7] == 4 && written == 4 * 512);
+    for (unsigned b = 0; b < written; ++b)
+        assert(output[b] == payload_byte((record * 188 + b) % payload_size));
+    const unsigned last = packet[6] >> 9;
+    const unsigned crossed = last >= first ? last - first : last + RING_BURSTS - first;
+    assert(packet[6] < cursor && stage_tail_word == 5000 + crossed && limit_writes == 0);
+}
+#endif
+
 int main(void)
 {
     compact_all_offsets();
@@ -334,5 +462,12 @@ int main(void)
     sync_failure_recovers();
     i2c_batch();
     card_fifo();
+#ifdef DTP_STAGED
+    staged_matches_ring();
+    staged_waits_and_rejects();
+    staged_wraps_at_the_ring_end();
+    puts("PASS direct PIF1 TS compaction, staged reads, I2C batch and card FIFO transfer");
+#else
     puts("PASS direct PIF1 TS compaction, I2C batch and card FIFO transfer");
+#endif
 }

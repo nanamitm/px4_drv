@@ -19,6 +19,8 @@ def main():
     ap.add_argument('--raw-ts', action='store_true', help='keep 192-byte records with --direct-usb')
     ap.add_argument('--direct-usb', action='store_true', help='build main-CPU I2C and compact TS instead of the raw Bulk pump')
     ap.add_argument('--bulk', action='store_true', help='include the experimental TS Bulk pump')
+    ap.add_argument('--staged', action='store_true',
+                    help='let the --direct-usb pump read the auxiliary-core prefetch stage (diagnostic, aux-prefetch-design.md)')
     ap.add_argument('--compiler', default='fr30-elf-gcc')
     ap.add_argument('--compiler-arg', action='append', default=[])
     ap.add_argument('--out', type=Path, default=ROOT / 'build')
@@ -27,6 +29,8 @@ def main():
         ap.error('--bulk and --direct-usb are mutually exclusive')
     if args.raw_ts and not args.direct_usb:
         ap.error('--raw-ts requires --direct-usb')
+    if args.staged and not args.direct_usb:
+        ap.error('--staged requires --direct-usb')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     resident = out/'resident.o'
@@ -41,7 +45,8 @@ def main():
         compiler = [args.compiler, *args.compiler_arg]
         if subprocess.check_output([*compiler, '-dumpmachine'], text=True).strip() != 'fr30-elf':
             raise ValueError('the Bulk diagnostic requires fr30-elf GCC')
-        pumps = [(pump_source, '-Oz' if args.direct_usb else '-Os', ['-DDTP_RAW_TS'] if args.raw_ts else [])]
+        pumps = [(pump_source, '-Oz' if args.direct_usb else '-Os',
+                  (['-DDTP_RAW_TS'] if args.raw_ts else []) + (['-DDTP_STAGED'] if args.staged else []))]
         if args.raw_ts:
             pumps.append(('bulk_pump.c', '-Os', ['-Ddtp_bulk_pump=dtp_raw_pump']))
         for source, optimization, defines in pumps:
@@ -73,7 +78,7 @@ def main():
                 for name, tool in [('as',args.assembler),('ld',args.linker),('objcopy',args.objcopy),('objdump',args.objdump)]}
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     manifest = dict(schema=1, target='PIX-DT295', entry='0x000e1060' if args.direct_usb else '0x000e1100', format='raw-fr-big-endian',
-                    stage='diagnostic-bootstrap-unverified', deployable=False, features=[], tools=versions,
+                    stage='diagnostic-bootstrap-unverified', deployable=False, features=['staged'] if args.staged else [], tools=versions,
                     sources={name:digest(ROOT/name) for name in sources},
                     binary=dict(file='resident.bin', size=(out/'resident.bin').stat().st_size,
                                 sha256=digest(out/'resident.bin')),
