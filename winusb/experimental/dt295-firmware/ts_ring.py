@@ -8,7 +8,9 @@ from boot_probe import replace, run
 CLOCK = 0x01900404
 RUN = 0x01902010
 RING = 0x8138ec00
-RING_SIZE = 0x30000
+# bulk_pump.c、direct_pump.c、DriverHostのsource_firmware.cppのRingSizeと一致させる。
+# bulk_pump.cはリング長を照合し、違えば操作4を拒否する。
+RING_SIZE = 0x600000
 REGISTERS = (
     (0x01900000, 4, 0x20000), (0x01900004, 4, 0x1100),
     (0x01901040, 4, 0), (0x01901064, 4, 0), (0x019010a0, 4, 0),
@@ -24,14 +26,6 @@ REGISTERS = (
     (0x01902028, 4, 0), (0x0190202c, 4, 0), (0x01902030, 4, 0),
     (0x01902000, 4, 0x03020300),
 )
-
-
-def ring_ranges():
-    address = RING
-    while address < RING + RING_SIZE:
-        size = min(0x20000 - (address & 0x1ffff), RING + RING_SIZE - address)
-        yield address, size
-        address += size
 
 
 def capture(control, build, evidence, receive):
@@ -65,8 +59,8 @@ def capture_ring(control, build, evidence, receive):
     if get(RUN):
         raise OSError('TS engine is not idle')
     clock = get(CLOCK)
-    ring = [mapped_read(control, address, size) for address, size in ring_ranges()]
-    (evidence / 'ts-ring-before.bin').write_bytes(b''.join(ring))
+    # リングのSDRAMはDriverHostと同じく保存も復元もしない。BC転送は64バイト単位に限られ、6 MiBの
+    # 保存と復元に各約5分かかる。電源投入直後の内容は規則的な模様で、照合もDMAも参照しない。
     previous = []
     touched = False
     try:
@@ -98,10 +92,5 @@ def capture_ring(control, build, evidence, receive):
                     raise OSError('TS stop unverified; USB replug required')
             for address, size, value in reversed(previous):
                 put(address, value, size)
-            for (address, size), data in zip(ring_ranges(), ring):
-                if mapped_read(control, address, size) != data:
-                    mapped_write(control, address, data)
-                if mapped_read(control, address, size) != data:
-                    raise OSError('TS ring restoration mismatch')
-            print('ts_ring_restored=verified', flush=True)
+            print('ts_engine_restored=written', flush=True)
         checked(CLOCK, clock)

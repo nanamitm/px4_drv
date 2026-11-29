@@ -13,7 +13,7 @@ MAILBOX = 0x000a3f00
 # ts_ring.pyのRING / RING_SIZEと同じ値。ts_ringはWinUSBを読み込むため、ビルドでは取り込まない。
 # 一致はtests/test_unit_path.pyで確認する。
 RING = 0x8138ec00
-RING_SIZE = 0x30000
+RING_SIZE = 0x600000
 
 
 def main():

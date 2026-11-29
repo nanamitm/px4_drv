@@ -14,7 +14,7 @@
    書き戻すためで、2つのコアが書く語を同じ64バイトに置かない (smpn2/pix-dt295 の記載)。 */
 
         .ifndef RING_SIZE
-        .equ RING_SIZE, 0x30000         /* ts_ring.pyのRING_SIZEと一致させる */
+        .equ RING_SIZE, 0x600000        /* ts_ring.pyのRING_SIZEと一致させる */
         .endif
         .equ RING_WRITE, 0x01902028     /* 取り込みが進める書き込み位置 */
         .equ RING_READ, 0x0190202c      /* フィーダーが進める読み出し位置 */

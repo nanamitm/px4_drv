@@ -209,7 +209,7 @@ class UnitPathTests(unittest.TestCase):
                         binary=dict(file='unit_feeder.bin', bytes=10, sha256=hashlib.sha256(data).hexdigest()))
         (build / 'manifest.json').write_text(json.dumps(manifest))
         self.assertEqual(up.image(build, ts_ring.RING, ts_ring.RING_SIZE), data + bytes(2))
-        manifest['ring_size'] = '0x600000'
+        manifest['ring_size'] = '0x30000'  # 以前のts_ring.pyの192 KiBで作ったイメージは受け付けない
         (build / 'manifest.json').write_text(json.dumps(manifest))
         with self.assertRaises(ValueError):
             up.image(build, ts_ring.RING, ts_ring.RING_SIZE)
