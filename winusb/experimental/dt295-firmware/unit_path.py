@@ -223,10 +223,10 @@ class UnitPath:
         self.enabled(8, EP_STATUS, 4)
 
     def drain(self):
-        """Discard what EP 0x81 holds from before this stream."""
+        """Read what EP 0x81 still holds (after committing its partial packet) and return it."""
         self.commit()
-        total = 0
-        while total < DRAIN_MAX:
+        out = bytearray()
+        while len(out) < DRAIN_MAX:
             try:
                 data = self.control.bulk(65536)
             except OSError as error:
@@ -235,8 +235,8 @@ class UnitPath:
                 raise
             if not data:
                 break
-            total += len(data)
-        return total
+            out += data
+        return bytes(out)
 
     def start(self):
         if self.saved is None:
@@ -247,7 +247,7 @@ class UnitPath:
         self.set_system_bits()
         left = self.drain()
         if left:
-            print(f'unit_path_drained bytes={left}', flush=True)
+            print(f'unit_path_drained bytes={len(left)}', flush=True)
         self.generation += 1
         self.put(GO, self.generation)
         print('unit_path=started', flush=True)
@@ -318,6 +318,10 @@ class UnitPath:
                 problems.append('feeder still runs after the unit was held')
             mapped_write(self.control, RAM, saved['ram'])
             mapped_write(self.control, VECTOR, saved['vector'])
+            # 保持 (+0 と +4 に 0xffffffff) のままでは、+4 が 0d8f7ff3 と読め、電源投入直後の 01000000 に戻らない
+            # (Rev.01 の実機)。source_firmware.cpp の終了処理と同じく、保存したリセットとクロックの語を書き戻す。
+            self.put(UNIT, int.from_bytes(saved['unit'][:4], 'big'))
+            self.put(UNIT + 4, int.from_bytes(saved['unit'][4:], 'big'))
 
         def compare():
             # 戻した値を読み、違うものを記録する。違いが残る場合は抜き差しが必要。

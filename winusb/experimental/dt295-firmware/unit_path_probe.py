@@ -103,6 +103,15 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz):
             report['sent_records'] = path.get(SENT)
             paused.set()
             total, samples = incoming.result(timeout=QUIET_SECONDS + 2)
+            # 読み出しが空になった後も EP に残っていた分を、もう一度確定させて読み、同じ記録へ足す。
+            # Rev.01 の最初の実機試験では、最後の 196 バイトがこの時点で届いていなかった。
+            tail = path.drain()
+            if tail:
+                with (dest / 'bulk-ring.raw').open('ab') as stream:
+                    stream.write(tail)
+                total += len(tail)
+                samples.append((total, time.monotonic() - start))
+            report['tail_bytes'] = len(tail)
             report['received_bytes'] = total
             # 送ったレコードはすべて1度だけ届く。ゼロ長のパケットは数に入らない。
             if total != report['sent_records'] * RECORD:

@@ -22,6 +22,7 @@ WRITE_BANK, READ_BANK = 0xea3d8, 0xe9ebc
 STOCK_BANK = 0x00f00000
 ACKS = {up.UNIT + offset for offset, _, restore in up.UNIT_SETUP if not restore and offset != 4}
 FEEDER = bytes(range(64))
+HELD_CLOCK = bytes.fromhex('0d8f7ff3')
 
 
 def timeout():
@@ -37,6 +38,7 @@ class Fake:
         self.running = False
         self.ep_stuck = False
         self.cold = up.COLD_UNIT
+        self.held = False
         for address, value in ((WRITE_BANK, STOCK_BANK), (READ_BANK, STOCK_BANK), (up.BYTE_ENABLE, 0xf),
                                (up.EP_DMA, 0x00000002), (up.EP_CTRL, 0x00ff6000), (up.CHANNEL_CLOCK, 0x10),
                                (up.CHANNEL_RESET, 0x00010000), (up.UNIT + 0x404, 0x00040000)):
@@ -74,7 +76,9 @@ class Fake:
                 if word == up.EP_CTRL and not self.ep_stuck:
                     self.set(word, self.value(word) & ~1)
                 if up.UNIT <= word < up.UNIT + 8:
-                    out += self.cold[word - up.UNIT:word - up.UNIT + size]
+                    # 実機の Rev.01 では、保持 (+4 に 0xffffffff) の間 +4 が 0d8f7ff3 と読める。
+                    state = self.cold[:4] + (HELD_CLOCK if self.held else self.cold[4:])
+                    out += state[word - up.UNIT:word - up.UNIT + size]
                     continue
                 out += self.value(word, size).to_bytes(size, 'big')
             return bytes(out)
@@ -86,6 +90,8 @@ class Fake:
             value = int.from_bytes(data, 'big')
             if target == up.UNIT:
                 self.running = value == 0
+            elif target == up.UNIT + 4:
+                self.held = value == 0xffffffff
             elif target == up.GO and value == 0 and self.running:
                 self.set(up.STOPPED, 1)
         return b''
@@ -189,9 +195,9 @@ class UnitPathTests(unittest.TestCase):
             self.assertEqual(self.fake.value(address, 2), int.from_bytes(
                 bytes(self.fake.initial[address + i] for i in range(2)), 'big'))
 
-    def test_drain_discards_until_the_endpoint_is_quiet(self):
+    def test_drain_returns_what_the_endpoint_held(self):
         self.fake.bulk_data = [b'a' * 512, b'b' * 100, b'']
-        self.assertEqual(self.path.drain(), 612)
+        self.assertEqual(self.path.drain(), b'a' * 512 + b'b' * 100)
 
     def test_ring_constants_match_the_capture(self):
         self.assertEqual((build_unit_feeder.RING, build_unit_feeder.RING_SIZE), (ts_ring.RING, ts_ring.RING_SIZE))
