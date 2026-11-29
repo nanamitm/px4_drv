@@ -166,7 +166,7 @@ PIX-DT295 Rev.01とWindows x64で、CNRを250msごとに取得する条件の実
 
 `FirmwareBackend=direct-fr-prefetch` は、`direct-fr` の経路に、補助コアがTSリングを補助コアのRAMへ先に写す処理を加えた試験用の方式です。組み込みのDTP5（`pkg/DriverHost_PX4/firmware/dt295-direct-prefetch.bin`）を使い、主CPUのポンプはSDRAMのリングの代わりに補助コアのRAMから読みます。補助コアはSDRAM、自分のRAM、取り込みの読み出し位置だけを読み書きし、`0x00F1010C`、I²C、カードのUART、USBには触れません。補助コアが起動しない場合や応答しなくなった場合は、ログに理由を残してコアを止め、そのセッションを `direct-fr` と同じリングの直接の読み出しで続けます。
 
-実機では未確認のため、配布設定の既定は `direct-fr` のままです。設計、手順、自動試験の範囲は [aux-prefetch-design.md](../experimental/dt295-firmware/aux-prefetch-design.md) にあり、バンドルの再生成の手順も同じ文書の「段階 3 の実装」に記載しています。Linux版のpx4-cusedにはこの方式を組み込んでいません。
+Rev.01 の実機で、短時間の受信と、リングの滞留を送る速さ (1 ブロックあたり約 56 µs から約 43 µs) を確認しています。長時間の受信とカード通信との同時の受信は未確認のため、配布設定の既定は `direct-fr` のままです。設計、手順、自動試験の範囲は [aux-prefetch-design.md](../experimental/dt295-firmware/aux-prefetch-design.md) にあり、バンドルの再生成の手順も同じ文書の「段階 3 の実装」に記載しています。Linux版のpx4-cusedにはこの方式を組み込んでいません。
 
 ## 同期異常からの回復
 
