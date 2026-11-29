@@ -233,9 +233,22 @@ private:
         deliver_=true;
         try {service_worker_=std::thread([this]{
             ControlChannel::ServiceStats stats;
+            // 送出の速さの内訳。busyは1回で1024ブロック (512 KiB) 以上送ったSERVICEで、リングの滞留を続けて送った区間の
+            // 1ブロックあたりの時間 (機器側の送出能力) を表す。生成量に追いついている間の送出は生成の間隔で決まるため含めない。
+            // earlyはそのうち上限 (2048ブロック) に届く前に戻ったもの。
+            struct {uint64_t blocks=0,busy=0,busy_blocks=0,busy_us=0,early=0,max_blocks=0;} sent;
             const int rc=channel_.RunService([this]{
                 return !parent_.available_ || worker_error_ || WaitForSingleObject(stop_.value,0)==WAIT_OBJECT_0;
-            },[this](Clock::time_point begin,Clock::time_point completed,int rc){
+            },[this,&sent](Clock::time_point begin,Clock::time_point completed,int rc){
+                if(!rc){
+                    const auto blocks=source_->LastSentBlocks();
+                    sent.blocks+=blocks;
+                    sent.max_blocks=(std::max<uint64_t>)(sent.max_blocks,blocks);
+                    if(blocks>=1024){
+                        ++sent.busy;sent.busy_blocks+=blocks;sent.busy_us+=Micros(completed-begin);
+                        sent.early+=blocks<2048;
+                    }
+                }
                 if(!trace_dir_.empty() && service_trace_.size()<100000){
                     ServiceTrace row{};row.begin=TraceTime(begin);row.end=TraceTime(completed);
                     row.bytes=trace_bytes_.load();row.cc=trace_cc_.load();row.rc=rc;
@@ -248,6 +261,10 @@ private:
             msg_info("PIX-DT295: service calls=%llu mean_gap_us=%llu max_gap_us=%llu max_call_us=%llu\n",
                 static_cast<unsigned long long>(stats.calls),static_cast<unsigned long long>(stats.calls?stats.total_gap_us/stats.calls:0),
                 static_cast<unsigned long long>(stats.max_gap_us),static_cast<unsigned long long>(stats.max_call_us));
+            msg_info("PIX-DT295: service blocks=%llu max_blocks=%llu busy_calls=%llu busy_blocks=%llu busy_us_per_block=%.1f busy_early=%llu staged=%d\n",
+                static_cast<unsigned long long>(sent.blocks),static_cast<unsigned long long>(sent.max_blocks),static_cast<unsigned long long>(sent.busy),
+                static_cast<unsigned long long>(sent.busy_blocks),sent.busy_blocks?double(sent.busy_us)/double(sent.busy_blocks):0.0,
+                static_cast<unsigned long long>(sent.early),source_->Staged()?1:0);
         });}catch(...){StopReader();return -ENOMEM;}
         return 0;
     }
