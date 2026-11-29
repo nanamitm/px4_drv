@@ -20,16 +20,33 @@ from boot_probe import open_device
 from bulk_validate import READ_SIZE, TRANSITION_SECONDS, analyze, channel_arg, pump
 from terrestrial_tune import transfers
 from ts_ring import RING, RING_SIZE, RUN as CAPTURE_RUN, capture
-from unit_path import RECORD, SENT, UnitPath, image as feeder_image
+from unit_path import MARKER_SIGNATURE, RECORD, SENT, UnitPath, image as feeder_image
 
 TIMEOUTS = (121, 1460)
 # 区間の終わりに、フィーダーが送り終えた分がEPから届くのを待つ時間の上限。
 QUIET_SECONDS = 2
 
 
-def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, failures=None):
+def strip_marker(dest, total, samples, report):
+    """Drop the received stream up to the end of the marker record, keeping the uncut copy."""
+    raw = dest / 'bulk-ring.raw'
+    data = raw.read_bytes()
+    found = data.find(MARKER_SIGNATURE, 0, 1 << 16)
+    if found < 4:
+        report['marker'] = dict(found=None)
+        raise OSError('marker record not found in the first 64 KiB')
+    # 目印のTSパケットは署名の 4 バイト前から始まり、記録は 192 バイト。
+    cut = found - 4 + RECORD
+    raw.rename(dest / 'bulk-ring-uncut.raw')
+    raw.write_bytes(data[cut:])
+    report['marker'] = dict(found=found, discarded=cut)
+    return total - cut, [(max(0, offset - cut), elapsed) for offset, elapsed in samples if offset > cut]
+
+
+def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, failures=None, flush_records=0,
+         cpu_drain=False, marker=False):
     """Run one capture through the unit path and return the bulk_validate-style samples."""
-    path = UnitPath(control, feeder, RING, RING_SIZE, dest)
+    path = UnitPath(control, feeder, RING, RING_SIZE, dest, marker=marker)
     path.prepare()
     paused = Event()
     cancelled = Event()
@@ -95,6 +112,15 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, fai
                         next_sample += interval
                     time.sleep(min(.01, max(0, next_sample - time.monotonic())))
             report['ring_peak_pending'] = peak
+            if flush_records:
+                # 終わりの記録がユニットより先の FIFO に残る (受信した記録とリングの比較で確認) ため、
+                # 止める前にレコードをさらに送らせ、その分で押し出されるかを確かめる。
+                at_stop = path.get(SENT)
+                deadline = time.monotonic() + 1
+                while path.get(SENT) < at_stop + flush_records:
+                    if time.monotonic() >= deadline:
+                        raise OSError('unit feeder did not send the flush records')
+                report['flush'] = dict(records_at_stop=at_stop, extra=flush_records)
             report['ring_peak_ratio'] = round(peak / RING_SIZE, 4)
             if not path.pause():
                 raise OSError('unit feeder did not answer the stop request')
@@ -115,13 +141,21 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, fai
             total, samples = incoming.result(timeout=QUIET_SECONDS + 2)
             # 読み出しが空になった後も EP に残っていた分を、もう一度確定させて読み、同じ記録へ足す。
             # Rev.01 の最初の実機試験では、最後の 196 バイトがこの時点で届いていなかった。
+            if cpu_drain:
+                # DMA のモードでは、満ちていないパケットの確定が効かない可能性がある。主CPUのポンプと同じ
+                # CPU のモードへ戻してから確定させ、残りが EP から出るかを確かめる。
+                path.ep_mode(False)
             tail = path.drain()
             if tail:
                 with (dest / 'bulk-ring.raw').open('ab') as stream:
                     stream.write(tail)
                 total += len(tail)
                 samples.append((total, time.monotonic() - start))
+            path.buffer['end'] = path.buffer_state()
+            report['buffer'] = path.buffer
             report['tail_bytes'] = len(tail)
+            if marker:
+                total, samples = strip_marker(dest, total, samples, report)
             report['received_bytes'] = total
             if ring_dump:
                 # 取り込みのリングの先頭と、最後に送ったレコードまでを保存し、受信した記録と比べられるようにする。
@@ -177,6 +211,12 @@ def main():
                         help='receive each channel through the main-CPU pump first')
     parser.add_argument('--ring-dump', type=int, default=0, metavar='BYTES',
                         help='save this many bytes of the ring head and of the ring up to the last sent record')
+    parser.add_argument('--flush-records', type=int, default=0, metavar='N',
+                        help='before stopping the feeder, let it send N more records (diagnostic)')
+    parser.add_argument('--marker', action='store_true',
+                        help='use a feeder built with --marker and drop the stream up to its marker record (diagnostic)')
+    parser.add_argument('--cpu-drain', action='store_true',
+                        help='at stop, put EP 0x81 back in CPU mode before the final commit and drain (diagnostic)')
     parser.add_argument('--keep-going', action='store_true',
                         help='record a unit segment whose byte count is off and go on to the next one '
                              '(the probe still fails at the end; a restore problem still stops it)')
@@ -194,7 +234,7 @@ def main():
 
     rows = [json.loads(line) for line in args.init_trace.read_text().splitlines()]
     auxiliary = auxiliary_image(args.auxiliary_build)
-    feeder = feeder_image(args.feeder_build, RING, RING_SIZE)
+    feeder = feeder_image(args.feeder_build, RING, RING_SIZE, args.marker)
     inspect_build(args.bulk_build)
     manifest = json.loads((args.bulk_build / 'manifest.json').read_text(encoding='utf-8'))
     if 'bulk_pump.c' not in manifest.get('sources', {}):
@@ -221,7 +261,8 @@ def main():
                     setup_seconds = time.monotonic() - locked_at + tuned
                 if unit:
                     return feed(control, dest, seconds, start_ring, feeder, args.sample_hz, args.ring_dump,
-                                failures if args.keep_going else None)
+                                failures if args.keep_going else None, args.flush_records, args.cpu_drain,
+                                args.marker)
                 return pump(control, dest, seconds, start_ring)
 
             samples = capture(control, args.bulk_build, dest, receive)

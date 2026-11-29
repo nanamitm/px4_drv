@@ -23,7 +23,7 @@ def register(text):
 
 
 def lines(source, defines):
-    """Strip comments and resolve .ifndef/.endif; yield the remaining statements."""
+    """Strip comments and resolve .ifdef/.ifndef/.endif; yield the remaining statements."""
     source = re.sub(r'/\*.*?\*/', '', source, flags=re.S)
     skipping = []
     for raw in source.splitlines():
@@ -32,6 +32,9 @@ def lines(source, defines):
             continue
         if line.startswith('.ifndef'):
             skipping.append(line.split()[1] in defines)
+            continue
+        if line.startswith('.ifdef'):
+            skipping.append(line.split()[1] not in defines)
             continue
         if line == '.endif':
             skipping.pop()

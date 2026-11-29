@@ -27,6 +27,7 @@
         .equ FEEDER_ALIVE, 0x000a3fc0   /* フィーダー: 周回ごとに加算 */
 
         /* ユニットのレジスター (ユニット側では基点0から見える) */
+        .equ RD2_BASE, 0x1018           /* 読み出し器2の基点 (物理アドレス) */
         .equ RD2_START, 0x1048
         .equ RD2_END, 0x1038
         .equ RD2_LEN, 0x1078
@@ -53,6 +54,57 @@ dtp_unit_feeder:
         ldi:8 #0,r6
         ldi:8 #0,r2
         ldi:8 #0,r3
+        .ifdef MARKER_BASE
+        /* 診断用 (build_unit_feeder.py --marker)。ホストが送出を始めさせたら、リングのレコードの前に、
+           ホストがリングの外 (MARKER_BASE) に置いた目印のレコードを1件だけ送る。ユニットより先の
+           FIFO に前のストリームの終わりが残り、次のストリームの先頭に出る (Rev.01 の実機) ため、
+           ホストは目印までを捨てる。フィーダーはストリームごとに読み込み直すので、送るのは入口の1回。 */
+.Lmarker_wait:
+        ld @r12,r0
+        addn #1,r0
+        st r0,@r12
+        ld @r8,r0
+        cmp #0,r0
+        beq .Lmarker_wait
+        ldi:32 #BUF2_WRITE,r4
+        ld @r4,r13
+        ldi:20 #RD2_BASE,r4
+        ldi:32 #MARKER_BASE,r1
+        st r1,@r4
+        ldi:20 #RD2_START,r4
+        ldi:8 #0,r1
+        st r1,@r4
+        ldi:8 #RECORD,r0
+        ldi:20 #RD2_END,r4
+        st r0,@r4
+        ldi:20 #RD2_LEN,r4
+        st r0,@r4
+        ldi:20 #RD2_GO,r4
+        ldi:32 #0x01000000,r1
+        st r1,@r4
+        ldi:32 #0x03000000,r7
+.Lmarker_reading:
+        ld @r4,r1
+        and r7,r1
+        bne .Lmarker_reading
+        ldi:32 #BUF2_READ,r4
+        st r13,@r4
+        ldi:20 #ENG_LEN,r4
+        ldi:8 #(RECORD - 1),r1
+        st r1,@r4
+        ldi:20 #ENG_CMD,r4
+        ldi:32 #ENG_SEND,r1
+        st r1,@r4
+        ldi:8 #7,r7
+.Lmarker_sending:
+        ld @r4,r1
+        and r7,r1
+        bne .Lmarker_sending
+        /* 読み出し器2の基点をリングへ戻す (ホストが set_up_unit で書いた値と同じ)。 */
+        ldi:20 #RD2_BASE,r4
+        ldi:32 #RING_BASE,r1
+        st r1,@r4
+        .endif
 .Lpass:
         ld @r12,r0
         addn #1,r0

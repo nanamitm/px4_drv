@@ -22,7 +22,8 @@ ENTRY = 0x000a2d00
 RING_SIZE = 0x600000
 GO, SENT, STOPPED, ALIVE = 0x000a3f00, 0x000a3f40, 0x000a3f80, 0x000a3fc0
 RING_WRITE, RING_READ = 0x01902028, 0x0190202c
-RD2_START, RD2_END, RD2_LEN, RD2_GO = 0x1048, 0x1038, 0x1078, 0x1068
+RD2_BASE, RD2_START, RD2_END, RD2_LEN, RD2_GO = 0x1018, 0x1048, 0x1038, 0x1078, 0x1068
+MARKER, RING_BASE = 0x0198ec00, 0x0138ec00
 BUF2_WRITE, BUF2_READ = 0x00010058, 0x00010068
 ENG_LEN, ENG_CMD = 0x2004, 0x2000
 BINARY = None
@@ -37,6 +38,7 @@ class Unit(Machine):
         super().__init__({ENTRY: code}, self.mmio)
         self.reads = []
         self.sends = []
+        self.bases = []
         self.on_sent = None  # 送出数を書いた時点で呼ぶ。ホストの途中の書き込みを模す。
         self.poke(RING_WRITE, write)
         self.poke(RING_READ, read)
@@ -59,6 +61,7 @@ class Unit(Machine):
             if value != 0x01000000:
                 raise AssertionError(f'unexpected reader 2 command {value:#x}')
             self.reads.append((self.peek(RD2_START), self.peek(RD2_END), self.peek(RD2_LEN)))
+            self.bases.append(self.peek(RD2_BASE))
             self.poke(RD2_GO, 0)
         elif address == ENG_CMD:
             if value != 0x0d000041:
@@ -67,7 +70,7 @@ class Unit(Machine):
             self.poke(ENG_CMD, 0)
         elif address == SENT and self.on_sent:
             self.on_sent(value)
-        elif address not in (RD2_START, RD2_END, RD2_LEN, BUF2_READ, ENG_LEN, RING_READ,
+        elif address not in (RD2_BASE, RD2_START, RD2_END, RD2_LEN, BUF2_READ, ENG_LEN, RING_READ,
                              SENT, STOPPED, ALIVE):
             raise AssertionError(f'feeder wrote an unexpected address {address:#x}')
 
@@ -81,10 +84,14 @@ class Unit(Machine):
         return self
 
 
-def code():
+def code(defines=None):
     source = (ROOT / 'unit_feeder.s').read_text(encoding='utf-8')
-    data, _ = assemble(source, ENTRY)
+    data, _ = assemble(source, ENTRY, defines)
     return data
+
+
+def marker_code():
+    return code(dict(MARKER_BASE=MARKER, RING_BASE=RING_BASE))
 
 
 class FeederTests(unittest.TestCase):
@@ -143,8 +150,32 @@ class FeederTests(unittest.TestCase):
         self.assertEqual([start for start, _, _ in unit.reads], [0, 192, 384])
         self.assertEqual(unit.peek(SENT), 3)
 
+    def test_marker_build_sends_the_marker_first_and_restores_the_base(self):
+        unit = Unit(marker_code(), write=2 * 192)
+        unit.poke(RD2_BASE, RING_BASE)
+        unit.go()
+        # 目印は読み出し器2の基点を目印の位置へ移して 1 件、その後は基点をリングへ戻して通常どおり。
+        self.assertEqual(unit.reads, [(0, 192, 192), (0, 192, 192), (192, 384, 192)])
+        self.assertEqual(unit.bases, [MARKER, RING_BASE, RING_BASE])
+        self.assertEqual(len(unit.sends), 3)
+        self.assertEqual(unit.peek(RD2_BASE), RING_BASE)
+        # 目印はリングの送出数に数えない。
+        self.assertEqual(unit.peek(SENT), 2)
+        self.assertEqual(unit.peek(RING_READ), 384)
+
+    def test_marker_build_waits_for_go_and_keeps_the_heartbeat(self):
+        unit = Unit(marker_code(), write=2 * 192, go=0).go()
+        self.assertEqual(unit.reads, [])
+        self.assertGreater(unit.peek(ALIVE), 10)
+
+    def test_default_build_has_no_marker(self):
+        self.assertNotEqual(code(), marker_code())
+        unit = Unit(code(), write=192).go()
+        self.assertEqual(unit.bases, [0])
+
     def test_fits_before_the_mailbox(self):
         self.assertLessEqual(ENTRY + len(code()), GO)
+        self.assertLessEqual(ENTRY + len(marker_code()), GO)
 
     def test_matches_the_gnu_build(self):
         # デコレーターは引数の解析より前に評価されるため、実行時に判定する。

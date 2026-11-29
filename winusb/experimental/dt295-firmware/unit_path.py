@@ -60,16 +60,22 @@ UNIT_SETUP = (
 )
 POLLS = 200
 DRAIN_MAX = 1 << 20
+# --marker の目印のレコード (build_unit_feeder.py の MARKER と同じ物理アドレス)。ヌルのTSパケットの中に、
+# ホストが目印と分かる署名を置く。末尾の 4 バイトはリングのレコードと同じく 0。
+MARKER = 0x0198ec00
+MARKER_SIGNATURE = b'PX4DT295-UNIT-PATH-MARKER\0'
+MARKER_RECORD = (bytes((0x47, 0x1f, 0xff, 0x10)) + MARKER_SIGNATURE).ljust(188, bytes((0xff,))) + bytes(4)
 
 
-def image(build, ring, ring_size):
-    """Return the feeder image after checking that it was built for this ring."""
+def image(build, ring, ring_size, marker=False):
+    """Return the feeder image after checking that it was built for this ring (and the marker)."""
     manifest = json.loads((build / 'manifest.json').read_text(encoding='utf-8'))
     data = (build / 'unit_feeder.bin').read_bytes()
     if (manifest.get('target') != 'PIX-DT295 unit feeder FR' or manifest.get('deployable') is not False
             or manifest.get('entry') != f'{ENTRY:#010x}'
             or manifest.get('ring_base') != f'{ring & 0x7fffffff:#010x}'
             or manifest.get('ring_size') != f'{ring_size:#x}'
+            or manifest.get('marker') != (f'{MARKER:#010x}' if marker else None)
             or not 0 < len(data) <= 0x1200
             or manifest.get('binary') != dict(file='unit_feeder.bin', bytes=len(data),
                                               sha256=sha256(data).hexdigest())):
@@ -80,7 +86,7 @@ def image(build, ring, ring_size):
 class UnitPath:
     """One use of the path: prepare() checks and saves, start() opens, restore() undoes everything."""
 
-    def __init__(self, control, feeder, ring, ring_size, evidence):
+    def __init__(self, control, feeder, ring, ring_size, evidence, marker=False):
         if ring_size % RECORD or ring_size % 512 or ring_size & 0x1f or ring_size > 0x00ffffe0:
             raise ValueError('ring size must be a multiple of 192, 512 and 32')
         self.control = control
@@ -92,6 +98,8 @@ class UnitPath:
         self.saved = None
         self.loaded = self.unit_set = self.channel_set = self.system_set = False
         self.generation = 0
+        self.marker = marker
+        self.marker_written = False
 
     # 24bit以内は直接、それより上は0xBCのバンク窓で読み書きする。
     def get(self, address, size=4):
@@ -128,6 +136,7 @@ class UnitPath:
         (self.evidence / 'unit-ram-before.bin').write_bytes(ram)
         self.saved = dict(
             unit=unit, vector=vector, ram=ram, clock=self.get(UNIT + 0x404),
+            marker=mapped_read(self.control, MARKER | 0x80000000, RECORD) if self.marker else None,
             registers=[(offset, self.get(UNIT + offset)) for offset, _, restore in UNIT_SETUP if restore],
             system=[(address, self.get(address, 2)) for address, _ in SYSTEM_BITS],
             ep_dma=dma, ep_ctrl=self.get(EP_CTRL),
@@ -143,6 +152,7 @@ class UnitPath:
             channel_clock=bool(self.saved['channel_clock']), channel_reset=bool(self.saved['channel_reset'])),
             indent=2) + '\n')
         print('unit_path_preimage=saved', flush=True)
+        self.buffer = dict(before=self.buffer_state())
 
     def alive(self):
         first = self.get(ALIVE)
@@ -250,8 +260,19 @@ class UnitPath:
         if left:
             print(f'unit_path_drained bytes={len(left)}', flush=True)
         self.generation += 1
+        self.buffer['ready'] = self.buffer_state()
+        if self.marker:
+            self.marker_written = True
+            mapped_write(self.control, MARKER | 0x80000000, MARKER_RECORD)
+            if mapped_read(self.control, MARKER | 0x80000000, RECORD) != MARKER_RECORD:
+                raise OSError('marker record readback mismatch')
         self.put(GO, self.generation)
         print('unit_path=started', flush=True)
+
+    def buffer_state(self):
+        """The unit's buffer manager words (+0x10000..+0x100bf), as hex, for comparing starts and stops."""
+        data = mapped_read(self.control, UNIT + 0x10000, 0xc0)
+        return {f'{0x10000 + i:#x}': data[i:i + 4].hex() for i in range(0, len(data), 4)}
 
     def ring_bytes(self, offset, count):
         """Read count bytes of the capture ring from offset (wrapping), through the 0xBC bank window."""
@@ -331,6 +352,8 @@ class UnitPath:
                 problems.append('feeder still runs after the unit was held')
             mapped_write(self.control, RAM, saved['ram'])
             mapped_write(self.control, VECTOR, saved['vector'])
+            if self.marker_written:
+                mapped_write(self.control, MARKER | 0x80000000, saved['marker'])
             # 保持 (+0 と +4 に 0xffffffff) のままでは、+4 が 0d8f7ff3 と読め、電源投入直後の 01000000 に戻らない
             # (Rev.01 の実機)。source_firmware.cpp の終了処理と同じく、保存したリセットとクロックの語を書き戻す。
             self.put(UNIT, int.from_bytes(saved['unit'][:4], 'big'))
@@ -347,6 +370,8 @@ class UnitPath:
             checks += [('unit +0x404', self.get(UNIT + 0x404), saved['clock'])]
             problems.extend(f'{name}: expected {expected:08x}, observed {observed:08x}'
                             for name, observed, expected in checks if observed != expected)
+            if self.marker_written and mapped_read(self.control, MARKER | 0x80000000, RECORD) != saved['marker']:
+                problems.append('SDRAM under the marker record differs from its preimage')
             if mapped_read(self.control, RAM, RAM_SIZE) != saved['ram']:
                 problems.append('unit RAM differs from its preimage')
             if mapped_read(self.control, VECTOR, 4) != saved['vector']:
@@ -370,7 +395,7 @@ class UnitPath:
         step('comparison', compare)
         (self.evidence / 'unit-path-restore.json').write_text(json.dumps(dict(problems=problems), indent=2) + '\n')
         self.saved = None
-        self.loaded = self.unit_set = self.channel_set = self.system_set = False
+        self.loaded = self.unit_set = self.channel_set = self.system_set = self.marker_written = False
         print('unit_path_restore=' + ('verified' if not problems else 'MISMATCH (USB replug required)'),
               flush=True)
         return problems

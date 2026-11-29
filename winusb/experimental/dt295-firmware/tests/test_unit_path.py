@@ -199,6 +199,22 @@ class UnitPathTests(unittest.TestCase):
         self.fake.bulk_data = [b'a' * 512, b'b' * 100, b'']
         self.assertEqual(self.path.drain(), b'a' * 512 + b'b' * 100)
 
+    def test_marker_is_written_before_go_and_restored(self):
+        cpu = up.MARKER | 0x80000000
+        for i in range(up.RECORD):
+            self.fake.memory[cpu + i] = 0x3c
+        path = up.UnitPath(self.fake, FEEDER, ts_ring.RING, ts_ring.RING_SIZE, self.evidence, marker=True)
+        path.prepare()
+        path.start()
+        self.assertEqual(bytes(self.fake.memory[cpu + i] for i in range(up.RECORD)), up.MARKER_RECORD)
+        # 目印は go の語より前に書く。
+        marker_write = max(i for i, (address, _) in enumerate(self.fake.writes)
+                           if 0x80000 <= address < 0xa0000 or address >= cpu and address < cpu + up.RECORD)
+        go_write = max(i for i, (address, _) in enumerate(self.fake.writes) if address == up.GO)
+        self.assertLess(marker_write, go_write)
+        self.assertEqual(path.restore(), [])
+        self.assertEqual(bytes(self.fake.memory[cpu + i] for i in range(up.RECORD)), bytes([0x3c]) * up.RECORD)
+
     def test_ring_bytes_wrap_and_cross_banks(self):
         cpu = ts_ring.RING | 0x80000000
         size = ts_ring.RING_SIZE
