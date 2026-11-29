@@ -1,0 +1,79 @@
+{
+  "format": "DTP5",
+  "bundle": {
+    "file": "dt295-direct-prefetch.bin",
+    "bytes": 2728,
+    "sha256": "b6f7d8e4e1c3c6eee8891f0efa4e8569ee272164881c20727f25e51300158910"
+  },
+  "direct": {
+    "schema": 1,
+    "target": "PIX-DT295",
+    "entry": "0x000e1060",
+    "format": "raw-fr-big-endian",
+    "stage": "diagnostic-bootstrap-unverified",
+    "deployable": false,
+    "features": [
+      "staged"
+    ],
+    "tools": {
+      "as": "GNU assembler (GNU Binutils) 2.43.1",
+      "ld": "GNU ld (GNU Binutils) 2.43.1",
+      "objcopy": "GNU objcopy (GNU Binutils) 2.43.1",
+      "objdump": "GNU objdump (GNU Binutils) 2.43.1"
+    },
+    "sources": {
+      "resident.s": "e32e3c4a3ff72f7d9fbbc99ae50ad3ef0747c063fb57b43d1aa6e3a62a1d2349",
+      "resident.ld": "0bf32db036abecc6090b1138c79fd64dc0caf4134672e550ba27b4a612786928",
+      "bootstrap.s": "79198d06bad080ed2390d51099b1cb281b3257124135ed06a290a30f3777249f",
+      "bootstrap.ld": "d80f2b7cf6fbd50c3756a083fdd39491e2de11d2f580ccff73041f74d99072e8",
+      "build.py": "92e7457a6590d976732d76a4812263a5d5fa729a0cea930df5090dbe8d34537f",
+      "direct_pump.c": "6af34dbf4b934c69fafad49b57580a4e2c30f6d4ea6abc86e7679ab19dd924fb"
+    },
+    "binary": {
+      "file": "resident.bin",
+      "size": 2364,
+      "sha256": "ef438b8416968067ba92c2de81b96e153ec6d9c1e1af1e9ed2bb11e13aa39c4e"
+    },
+    "bootstrap": {
+      "file": "bootstrap.bin",
+      "address": "0x000e1000",
+      "size": 96,
+      "sha256": "aa9561c1b4a13251a5b0bedc1d690e1e3595314944b2d6848b4aafe7647716dc"
+    },
+    "hook": {
+      "file": "boot-hook.bin",
+      "address": "0x000ea6fc",
+      "size": 8,
+      "sha256": "e191866b8a02080cb0ec5afa9e7172f249619c6e06dcdf6944f444779988e2e3"
+    }
+  },
+  "aux": {
+    "schema": 1,
+    "target": "PIX-DT295 aux prefetch FR",
+    "stage": "diagnostic-unverified",
+    "deployable": false,
+    "unit": "0x017",
+    "entry": "0x000a1000",
+    "stage_area": "0x000a0000",
+    "mailbox": "0x000a3c00",
+    "ring_base": "0x0138ec00",
+    "ring_size": "0x600000",
+    "record_bytes": 192,
+    "tools": {
+      "as": "GNU assembler (GNU Binutils) 2.43.1",
+      "ld": "GNU ld (GNU Binutils) 2.43.1",
+      "objcopy": "GNU objcopy (GNU Binutils) 2.43.1",
+      "objdump": "GNU objdump (GNU Binutils) 2.43.1"
+    },
+    "sources": {
+      "aux_prefetch.s": "c3d3355e247d458031eb31c9af42dee8993ad2b04444688257a481e7b4d88712",
+      "aux_prefetch.ld": "24c901c1f61553da9cd8a4cfb39ea0fefc68a88ae78765466a3b1574ec60f709",
+      "build_aux_prefetch.py": "536ba58a1c63522753270d09b626eaa7d3f2dc5e05905fb6f6117e0d277184ed"
+    },
+    "binary": {
+      "file": "aux_prefetch.bin",
+      "bytes": 240,
+      "sha256": "6cce4cc5dade3ff32ca1aa94d34ac19d2f9cdb416e96a594cc33cfbdc63dd0d8"
+    }
+  }
+}
