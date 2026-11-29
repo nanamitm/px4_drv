@@ -270,7 +270,8 @@ DTP5 を加えた後に組み直した DTP3 と DTP4 は、収録済みのバン
 ### 60 分の受信 (試験 2)
 
 旧 DTP2 が 26.8 分で止まった条件で、`direct-fr-prefetch` で CS ND06 を 60 分受信しました。
-受信側の試験用の受信ツール (リポジトリに含めていません) が 250 ミリ秒ごとに信号レベルを求め、試験用の DriverHost は環境変数で 1 秒の間隔の制限を外して、求めるたびに復調器から C/N を読みました。旧 DTP2 の試験と同じく、実際の読み出しが 250 ミリ秒ごとになる条件です。この制限の外し方もリポジトリに含めていません。
+受信ツールが 250 ミリ秒ごとに信号レベルを求め、試験用の DriverHost は環境変数で 1 秒の間隔の制限を外して、求めるたびに復調器から C/N を読みました。旧 DTP2 の試験と同じく、実際の読み出しが 250 ミリ秒ごとになる条件です。この制限の外し方はリポジトリに含めていません。
+受信ツールは、この試験の後に `tests/dt295_long_rx.cpp` として整えて収録しました。検査と報告の処理は試験で使った版と同じです。
 
 | 項目 | 結果 |
 |---|---|
@@ -290,3 +291,78 @@ DTP5 を加えた後に組み直した DTP3 と DTP4 は、収録済みのバン
 - 試験 3 (`card_stream_stress` で、受信と内蔵カードの APDU を同時に動かす)
 - BS の受信、受信中の USB 抜去
 - 先読みで SERVICE の回数が増える条件 (地デジで約 2.3 倍) が、カード通信と C/N の読み出しの待ち時間に与える影響
+
+## 残りの試験の手順
+
+上の未確認の事項を、別の Windows の検証環境で確かめるための手順です。
+検証環境は、Windows x64、Visual Studio 2022 以降 (MSVC v143 の x86 と x64)、WinUSB のドライバーを入れた PIX-DT295 と、地デジと BS/CS のアンテナを持つ PC を想定しています。
+録画ソフトなどの DriverHost_PX4 が PIX-DT295 を開いていると、試験用のホストは機器を開けません (`CreateFileW() failed`)。そのホストを持つソフトの予約を確かめ、そのソフトの側で閉じてから試験します。
+
+### 試験用のビルド
+
+IPC 名を分けた試験用の DriverHost と BonDriver を組みます。動作中の録画ソフトの DriverHost と通信名が重ならないためです。
+
+```powershell
+msbuild winusb\px4_winusb.sln /t:DriverHost_PX4`;BonDriver_PX4 /p:Configuration=Release-static /p:Platform=x64 /p:RtlSdrIsolatedTest=true
+msbuild winusb\tests\dt295_long_rx.vcxproj /p:Configuration=Release-static /p:Platform=x64
+msbuild winusb\tests\channel_switch_stress.vcxproj /p:Configuration=Release-static /p:Platform=x64
+```
+
+`card_stream_stress` はプロジェクトを持たないため、x64 の開発者コマンドプロンプトで `winusb` から組みます。
+
+```cmd
+cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /I include tests\card_stream_stress.cpp winscard.lib
+```
+
+試験用の DriverHost と BonDriver は `winusb\build\x64\rtlsdr-test` にできます。
+試験のフォルダーへ、`DriverHost_PX4.exe`、`BonDriver_PX4.dll` を `BonDriver_DT295.dll` へ名前を変えたもの、`winusb\pkg\BonDriver_PX4` の `BonDriver_DT295.ini`、`BonDriver_PX4-T.ChSet.txt`、`BonDriver_PX4-S.ChSet.txt`、試験ツールを置きます。
+`DriverHost_PX4.ini` は PIX-DT295 だけを定義し、`FirmwareBackend` で方式を選びます。方式ごとにフォルダーを分けると、ログを比べやすくなります。
+
+```ini
+[DriverHost_PX4]
+PipeTimeout=5000
+DebugLog=true
+DebugLogPath="DriverHost_PX4.log"
+
+[DeviceDefinition0]
+Name="PIXELA PIX-DT295"
+GUID="{f9357bc3-6798-4a22-93c3-047a87f831aa}"
+Type="PIXDT295"
+DeviceInterfaceGUID="{f5b71c91-0634-4a6b-902f-fd5756f591d3}"
+
+[DeviceDefinition0.Config]
+FirmwareBackend=direct-fr-prefetch
+StallTraceDir=stall
+
+[DeviceDefinition0.Receiver0]
+Name="PIXELA PIX-DT295 ISDB-T/S Receiver"
+GUID="{3a1bb81a-9644-4f62-8d8e-f15811f7f599}"
+System="ISDB-T,ISDB-S"
+Index=0
+```
+
+BonDriver のチャンネル空間は、0 が地デジ (チャンネル 0 が 13ch)、1 が BS (チャンネル 0 が BS01/TS0)、2 が 110度CS (チャンネル 0 が ND02、2 が ND06) です。
+
+### 各試験
+
+| 試験 | コマンド (試験のフォルダーで実行) | 主に見る値 |
+|---|---|---|
+| 試験 2 の 2 回目 | `dt295_long_rx.exe <フォルダー>\BonDriver_DT295.dll 2 2 60 250` (C/N の間隔の制限を外したビルド、下記) | `stalled=0`、異常 0 件、`signal_call_max_ms` |
+| 数時間の受信 | `dt295_long_rx.exe <フォルダー>\BonDriver_DT295.dll 2 2 240 1000`、地デジは `0 0 240 1000` | 異常数、`TS ring` の `high` |
+| 試験 3 | `card_stream_stress.exe <フォルダー>\BonDriver_DT295.dll 2 2 20 60 - <リーダー名の一部>` | APDU の成功と失敗、並行区間の異常数、`peak_pending` と `high` |
+| BS と選局の繰り返し | `channel_switch_stress.exe <フォルダー>\BonDriver_DT295.dll 1 0 1 10 15000` | 各周期の異常数、空受信 |
+| 受信中の USB 抜去 | `dt295_long_rx.exe` で受信中にケーブルを抜く | ホストが止まらずに終わること、次の接続での起動 |
+
+- 試験 2 は旧 DTP2 の停止と同じく、C/N の実際の読み出しを 250 ミリ秒ごとにします。DriverHost は C/N の読み出しを 1 秒に 1 回へ制限しているため、試験用のビルドだけ `dt295/device.cpp` の `CnMinInterval` を `std::chrono::milliseconds(0)` にして組み、変更はコミットしません
+- 試験 3 の内蔵カードは、試験のフォルダーに置いた `WinSCard.dll` (WinSCard_PX4、[README](../../src/WinSCard_PX4/README.md)) で使います。`direct-fr` での結果 (CS ND06 の基準 20 秒、並行 60 秒で、未送信量の最大は約 5.85 MB、リングの 3/4 を超えた SERVICE が 28 回) は [pix-dt295.md](../../docs/pix-dt295.md) と [pix-dt295-card.md](../../docs/pix-dt295-card.md) にあります。先読みで送出が速くなる効果は、この試験の未送信量に最も表れると見込んでいます
+- 比べる試験は、`direct-fr` と `direct-fr-prefetch` で同じ条件を 1 回ずつ行います
+
+### 記録する値
+
+試験ツールの出力に加えて、`DriverHost_PX4.log` の次の行を残します。
+
+- `auxiliary core prefetch running`、または起動、世代、停止の失敗の行 (`auxiliary core start failed`、`did not accept generation`、`did not release the TS ring`、`hold unverified`)
+- `reader end` (受信段の異常数)、`service calls`、`service blocks` (1 ブロックあたりの時間)、`TS ring` (未送信量の最大と 3/4 を超えた回数)
+- `restoration verified` (終了時の復元)。代わりに `restore; USB power cycle required` が出た場合は、USB を抜き差ししてから次の試験を行います
+
+試験の後は、試験用のホストが自分で終了したこと (`DriverHost_PX4.exe` が試験のフォルダーから動いていないこと) と、録画ソフトのプロセスが試験の前と変わっていないことを確かめます。
