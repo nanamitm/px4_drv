@@ -199,6 +199,18 @@ class UnitPathTests(unittest.TestCase):
         self.fake.bulk_data = [b'a' * 512, b'b' * 100, b'']
         self.assertEqual(self.path.drain(), b'a' * 512 + b'b' * 100)
 
+    def test_ring_bytes_wrap_and_cross_banks(self):
+        cpu = ts_ring.RING | 0x80000000
+        size = ts_ring.RING_SIZE
+        # 128 KiB のバンクの境界をまたぐ位置と、リングの終わりから先頭へ折り返す位置。
+        bank_end = 0x20000 - (cpu & 0x1ffff)
+        for offset in (bank_end - 4, size - 4, 0):
+            for i in range(8):
+                self.fake.memory[cpu + (offset + i) % size] = (offset + i) % size & 0xff
+        self.assertEqual(self.path.ring_bytes(bank_end - 4, 8), bytes((bank_end - 4 + i) & 0xff for i in range(8)))
+        self.assertEqual(self.path.ring_bytes(size - 4, 8), bytes((size - 4 + i) % size & 0xff for i in range(8)))
+        self.assertEqual(self.path.ring_bytes(-4, 8), self.path.ring_bytes(size - 4, 8))
+
     def test_ring_constants_match_the_capture(self):
         self.assertEqual((build_unit_feeder.RING, build_unit_feeder.RING_SIZE), (ts_ring.RING, ts_ring.RING_SIZE))
         source = (ROOT / 'unit_feeder.s').read_text(encoding='utf-8')

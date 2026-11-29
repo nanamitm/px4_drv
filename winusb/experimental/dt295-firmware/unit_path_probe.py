@@ -19,7 +19,7 @@ from boot_contract import inspect_build
 from boot_probe import open_device
 from bulk_validate import READ_SIZE, TRANSITION_SECONDS, analyze, channel_arg, pump
 from terrestrial_tune import transfers
-from ts_ring import RING, RING_SIZE, capture
+from ts_ring import RING, RING_SIZE, RUN as CAPTURE_RUN, capture
 from unit_path import RECORD, SENT, UnitPath, image as feeder_image
 
 TIMEOUTS = (121, 1460)
@@ -27,7 +27,7 @@ TIMEOUTS = (121, 1460)
 QUIET_SECONDS = 2
 
 
-def feed(control, dest, seconds, start_ring, feeder, sample_hz):
+def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, failures=None):
     """Run one capture through the unit path and return the bulk_validate-style samples."""
     path = UnitPath(control, feeder, RING, RING_SIZE, dest)
     path.prepare()
@@ -98,6 +98,16 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz):
             report['ring_peak_ratio'] = round(peak / RING_SIZE, 4)
             if not path.pause():
                 raise OSError('unit feeder did not answer the stop request')
+            if ring_dump:
+                # 取り込みはリングの読み出し位置で止まらず、フィーダーの停止の後もリングを上書きし続ける
+                # (Rev.01 の実機で、終了までの約 2.7 秒にリングを 1 周以上した)。リングを受信した記録と
+                # 比べるため、ts_ring.py の終了処理と同じ書き込みで、ここで取り込みを止める。
+                path.put(CAPTURE_RUN, 0x04000000)
+                deadline = time.monotonic() + 1
+                while path.get(CAPTURE_RUN):
+                    if time.monotonic() >= deadline:
+                        raise OSError('TS capture did not stop')
+                report['capture_stopped_at'] = path.stats()['write']
             # 一杯になっていない最後のパケットを送らせてから、読み出しの終わりを待つ。
             path.commit()
             report['sent_records'] = path.get(SENT)
@@ -113,6 +123,14 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz):
                 samples.append((total, time.monotonic() - start))
             report['tail_bytes'] = len(tail)
             report['received_bytes'] = total
+            if ring_dump:
+                # 取り込みのリングの先頭と、最後に送ったレコードまでを保存し、受信した記録と比べられるようにする。
+                # 送出の合計がリング長より短ければ、先頭はこのストリームの最初の記録のまま残っている。
+                ring = path.stats()
+                (dest / 'ring-head.bin').write_bytes(path.ring_bytes(0, ring_dump))
+                (dest / 'ring-tail.bin').write_bytes(path.ring_bytes(ring['read'] - ring_dump, ring_dump))
+                report['ring_dump'] = dict(bytes=ring_dump, write=ring['write'], read=ring['read'],
+                                           wrapped=report['sent_records'] * RECORD >= RING_SIZE)
             # 送ったレコードはすべて1度だけ届く。ゼロ長のパケットは数に入らない。
             if total != report['sent_records'] * RECORD:
                 problems.append(f"received {total} bytes for {report['sent_records']} records")
@@ -125,12 +143,16 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz):
                     incoming.exception(timeout=QUIET_SECONDS + 2)
                 except FutureTimeout:  # Python 3.10ではTimeoutErrorと別のクラス
                     problems.append('USB reader did not finish before restoration')
-            problems += path.restore()
+            restore_problems = path.restore()
+            problems += restore_problems
             report['problems'] = problems
             (dest / 'unit-path.json').write_text(json.dumps(report, indent=2) + '\n')
             print('unit_path_report=' + json.dumps(report), flush=True)
-    if problems:
+    # 復元できなかった機器は状態が分からないため、--keep-going でも次の区間へ進まない。
+    if problems and (restore_problems or failures is None):
         raise OSError('unit path failed: ' + '; '.join(problems))
+    if problems:
+        failures.append(dict(segment=dest.name, problems=problems))
     if not samples:
         raise OSError('no TS arrived through the unit path')
     with (dest / 'bulk-timing.csv').open('w') as log:
@@ -153,6 +175,11 @@ def main():
                         help='additional unit-path receive on the last channel (e.g. 1800)')
     parser.add_argument('--compare-pump', action='store_true',
                         help='receive each channel through the main-CPU pump first')
+    parser.add_argument('--ring-dump', type=int, default=0, metavar='BYTES',
+                        help='save this many bytes of the ring head and of the ring up to the last sent record')
+    parser.add_argument('--keep-going', action='store_true',
+                        help='record a unit segment whose byte count is off and go on to the next one '
+                             '(the probe still fails at the end; a restore problem still stops it)')
     parser.add_argument('--sample-hz', type=float, default=2,
                         help='how often to read the feeder counters and ring offsets')
     args = parser.parse_args()
@@ -160,6 +187,8 @@ def main():
             or not math.isfinite(args.long_seconds)
             or (args.long_seconds != 0 and args.long_seconds <= TRANSITION_SECONDS)):
         parser.error('capture durations must exceed one second (zero disables the additional receive)')
+    if args.ring_dump < 0 or args.ring_dump % 64 or args.ring_dump > 0x100000:
+        parser.error('--ring-dump must be a multiple of 64 up to 1 MiB')
     if not math.isfinite(args.sample_hz) or not 0.1 <= args.sample_hz <= 20:
         parser.error('--sample-hz must be between 0.1 and 20')
 
@@ -173,6 +202,7 @@ def main():
     args.evidence.mkdir(parents=True)
     index = 0
     results = []
+    failures = []
     long_capture = None
 
     def receive_segment(channel, tune_seconds):
@@ -190,7 +220,8 @@ def main():
                 if tuned is not None:
                     setup_seconds = time.monotonic() - locked_at + tuned
                 if unit:
-                    return feed(control, dest, seconds, start_ring, feeder, args.sample_hz)
+                    return feed(control, dest, seconds, start_ring, feeder, args.sample_hz, args.ring_dump,
+                                failures if args.keep_going else None)
                 return pump(control, dest, seconds, start_ring)
 
             samples = capture(control, args.bulk_build, dest, receive)
@@ -203,7 +234,8 @@ def main():
             captured = segment(f'{index:02d}-{label}-{mode}', args.seconds,
                                tune_seconds if mode == modes[0][0] else None, unit)
             passed = analyze(*captured)
-            results.append(dict(segment=captured[0].name, mode=mode, passed=passed))
+            failed = any(f['segment'] == captured[0].name for f in failures)
+            results.append(dict(segment=captured[0].name, mode=mode, passed=passed and not failed))
             if not passed:
                 raise OSError(f'{captured[0].name} failed TS validation')
         if index == len(args.channels) and args.long_seconds:
@@ -219,6 +251,9 @@ def main():
             results.append(dict(segment=long_capture[0].name, mode='unit', passed=passed))
             if not passed:
                 raise OSError(f'{long_capture[0].name} failed TS validation')
+        if failures:
+            raise OSError('unit path failed: ' + '; '.join(
+                f"{f['segment']}: {', '.join(f['problems'])}" for f in failures))
     finally:
         (args.evidence / 'summary.json').write_text(json.dumps(results, indent=2) + '\n')
 

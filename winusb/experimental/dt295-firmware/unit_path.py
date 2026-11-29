@@ -86,6 +86,7 @@ class UnitPath:
         self.control = control
         self.feeder = feeder
         self.ring = ring & 0x7fffffff
+        self.ring_cpu = ring | 0x80000000
         self.ring_size = ring_size
         self.evidence = evidence
         self.saved = None
@@ -251,6 +252,18 @@ class UnitPath:
         self.generation += 1
         self.put(GO, self.generation)
         print('unit_path=started', flush=True)
+
+    def ring_bytes(self, offset, count):
+        """Read count bytes of the capture ring from offset (wrapping), through the 0xBC bank window."""
+        out = bytearray()
+        offset %= self.ring_size
+        while count:
+            address = self.ring_cpu + offset
+            size = min(count, 0x20000 - (address & 0x1ffff), self.ring_size - offset)
+            out += mapped_read(self.control, address, size)
+            count -= size
+            offset = (offset + size) % self.ring_size
+        return bytes(out)
 
     def stats(self):
         """Feeder counters and ring offsets, read while the path runs."""
