@@ -15,6 +15,9 @@ public:
     explicit SourceFirmware(bool direct = false) : direct_(direct) {}
     bool Direct() const { return direct_; }
     int LoadEmbedded();
+    // 機器が電源投入直後の状態か、Startの最初の段と同じ照合を読み出しだけで行う。機器へは書き込まない。
+    // 0は電源投入直後、-EPROTOはそれ以外の状態 (前回の利用者が復元を終えずに終わったなど)、ほかは転送の失敗。
+    int CheckPowerOnState(dt295_io io);
     int Start(dt295_io io);
     // 衛星のtsidが0〜7のときは相対TS番号として扱い、TMCCから実際のTSIDを求める。
     // PX4系、ISDB2056系の受信機と同じ契約で、8以上はTSIDそのものとして扱う。
@@ -48,6 +51,7 @@ private:
     void Put(uint32_t address, uint32_t value, unsigned width = 4);
     void Checked(uint32_t address, uint32_t value, unsigned width = 4);
     void Save(uint32_t address, size_t count);
+    bool PowerOnState();
     void Delay(unsigned ms);
     Bytes Exchange(unsigned op, const Bytes &payload = {}, uint32_t argument = 0);
     Bytes DirectI2c(const Bytes &ops, unsigned count, unsigned read);
