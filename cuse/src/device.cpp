@@ -66,8 +66,16 @@ std::string MakeLabel(const char *model, std::uint8_t bus, std::uint8_t address)
 Device::Device(libusb_device_handle *handle, std::uint8_t bus, std::uint8_t address, const char *model,
                const char *prefix, std::function<void()> changed)
     : handle_(handle), bus_(bus), address_(address), label_(MakeLabel(model, bus, address)), prefix_(prefix),
-      video_(*this, available_, label_, changed), card_(*this, available_, label_, changed)
+      video_(*this, available_, label_, changed), card_(*this, available_, label_, changed), changed_(changed)
 {
+}
+
+void Device::RequestPortPowerCycle(bool notify)
+{
+    if (port_power_cycle_.exchange(true) || !notify)
+        return;
+    if (changed_)
+        changed_();
 }
 
 Device::~Device()

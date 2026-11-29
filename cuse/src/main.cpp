@@ -13,6 +13,7 @@
 #include "reader_map.hpp"
 #include "rtlsdr_device.hpp"
 #include "torne_device.hpp"
+#include "usb_port.hpp"
 #include "xz3_device.hpp"
 #include "msg.h"
 #include <libusb.h>
@@ -171,7 +172,7 @@ public:
         std::shared_ptr<Device> device;
         try {
             device = model.make(handle, static_cast<std::uint8_t>(bus), static_cast<std::uint8_t>(address),
-                                [this, usb] { Post([this, usb] { Released(usb); }); });
+                                [this, usb] { Post([this, usb] { Changed(usb); }); });
         } catch (...) {
             libusb_release_interface(handle, 0);
             if (detached)
@@ -182,9 +183,15 @@ public:
         device->kernel_driver_detached = detached;
         if (const int rc = device->Init()) {
             msg_err("%s: initialization result=%d\n", device->Label().c_str(), rc);
+            const bool cycle = device->PortPowerCycleRequested();
             Close(device);
+            // USB を閉じてからポートを切断する。つなぎ直した機器は、ホットプラグの通知でもう一度ここへ来る。
+            if (cycle)
+                PowerCyclePort(usb, device->Label());
             return;
         }
+        // 機種ごとの確認を通った機器のポートは、次に求められたときにまた電源を入れ直してよい。
+        cycled_ports_.erase(UsbPortPath(usb));
         if (const int rc = device->StartVideo(FreeIndex(device->VideoPrefix()))) {
             msg_err("%s: video device not started result=%d\n", device->Label().c_str(), rc);
             Close(device);
@@ -211,6 +218,19 @@ public:
         Released(usb);
     }
 
+    // 機器のデバイスファイルが閉じられたか、機器がポートの電源の入れ直しを求めた。
+    void Changed(libusb_device *usb)
+    {
+        auto device = Find(usb);
+        if (device && !device->Removed() && device->PortPowerCycleRequested() && !device->port_power_cycled) {
+            // 開いている利用者は、切断と同じく -EIO (カードは -ENODEV) を受け取る。機器は復元に失敗して
+            // 転送を断っているため、利用者が閉じるのを待っても使えるようにはならない。
+            device->port_power_cycled = true;
+            PowerCyclePort(usb, device->Label());
+        }
+        Released(usb);
+    }
+
     // 切断済みの機器のデバイスファイルが、すべて閉じられた。
     void Released(libusb_device *usb)
     {
@@ -227,6 +247,23 @@ public:
     }
 
 private:
+    // 機器をつないだポートの電源を入れ直す (usb_port.hpp)。入れ直した後に機種ごとの確認をまだ通っていない
+    // ポートは、もう一度は入れ直さない。同じ状態が続く機器で、切断と再接続を繰り返さないため。
+    void PowerCyclePort(libusb_device *usb, const std::string &label)
+    {
+        libusb_device_descriptor desc{};
+        if (libusb_get_device_descriptor(usb, &desc))
+            return;
+        const UsbPortIdentity identity{UsbPortPath(usb), libusb_get_bus_number(usb), libusb_get_device_address(usb),
+                                       desc.idVendor, desc.idProduct};
+        if (!cycled_ports_.insert(identity.port).second) {
+            msg_err("%s: still not usable after a port power cycle; reconnect USB\n", label.c_str());
+            return;
+        }
+        if (PowerCycleUsbPort("/sys", identity, label))
+            msg_err("%s: reconnect USB to use the device\n", label.c_str());
+    }
+
     std::shared_ptr<Device> Find(libusb_device *usb)
     {
         for (auto &device : devices_)
@@ -314,6 +351,7 @@ private:
     std::deque<std::function<void()>> queue_;
     bool exit_ = false;
     std::vector<std::shared_ptr<Device>> devices_, closing_;
+    std::set<std::string> cycled_ports_;
 };
 
 struct HotplugContext {
