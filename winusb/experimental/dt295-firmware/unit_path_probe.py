@@ -20,7 +20,7 @@ from boot_probe import open_device
 from bulk_validate import READ_SIZE, TRANSITION_SECONDS, analyze, channel_arg, pump
 from terrestrial_tune import transfers
 from ts_ring import RING, RING_SIZE, RUN as CAPTURE_RUN, capture
-from unit_path import MARKER_SIGNATURE, RECORD, SENT, UnitPath, image as feeder_image
+from unit_path import MARKER_SIGNATURE, RECORD, SENT, START_RESETS, UnitPath, image as feeder_image
 
 TIMEOUTS = (121, 1460)
 # 区間の終わりに、フィーダーが送り終えた分がEPから届くのを待つ時間の上限。
@@ -32,7 +32,7 @@ def strip_marker(dest, total, samples, report):
     raw = dest / 'bulk-ring.raw'
     data = raw.read_bytes()
     found = data.find(MARKER_SIGNATURE, 0, 1 << 16)
-    if found < 4:
+    if found < 0:
         report['marker'] = dict(found=None)
         raise OSError('marker record not found in the first 64 KiB')
     # 目印のTSパケットは署名の 4 バイト前から始まり、記録は 192 バイト。
@@ -44,9 +44,9 @@ def strip_marker(dest, total, samples, report):
 
 
 def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, failures=None, flush_records=0,
-         cpu_drain=False, marker=False):
+         cpu_drain=False, marker=False, start_reset=()):
     """Run one capture through the unit path and return the bulk_validate-style samples."""
-    path = UnitPath(control, feeder, RING, RING_SIZE, dest, marker=marker)
+    path = UnitPath(control, feeder, RING, RING_SIZE, dest, marker=marker, start_reset=start_reset)
     path.prepare()
     paused = Event()
     cancelled = Event()
@@ -77,7 +77,7 @@ def feed(control, dest, seconds, start_ring, feeder, sample_hz, ring_dump=0, fai
         return total, samples
 
     samples = []
-    report = dict(sample_hz=sample_hz)
+    report = dict(sample_hz=sample_hz, start_reset=list(start_reset))
     problems = []
     with ThreadPoolExecutor(max_workers=1) as executor:
         incoming = None
@@ -213,6 +213,8 @@ def main():
                         help='save this many bytes of the ring head and of the ring up to the last sent record')
     parser.add_argument('--flush-records', type=int, default=0, metavar='N',
                         help='before stopping the feeder, let it send N more records (diagnostic)')
+    parser.add_argument('--start-reset', action='append', choices=START_RESETS, default=[],
+                        help='apply a candidate reset of the path after the unit at every start (diagnostic)')
     parser.add_argument('--marker', action='store_true',
                         help='use a feeder built with --marker and drop the stream up to its marker record (diagnostic)')
     parser.add_argument('--cpu-drain', action='store_true',
@@ -262,7 +264,7 @@ def main():
                 if unit:
                     return feed(control, dest, seconds, start_ring, feeder, args.sample_hz, args.ring_dump,
                                 failures if args.keep_going else None, args.flush_records, args.cpu_drain,
-                                args.marker)
+                                args.marker, args.start_reset)
                 return pump(control, dest, seconds, start_ring)
 
             samples = capture(control, args.bulk_build, dest, receive)

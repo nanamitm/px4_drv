@@ -29,6 +29,10 @@ COLD_UNIT = bytes.fromhex('000200ff01000000')
 
 BYTE_ENABLE = 0xfd814c
 EP_DMA = 0xfdbc14
+EP_MODE = 0xfdbc04  # source_firmware.cpp の StartEndpoint が主CPUのポンプの前に 0x85000000 を書く語
+# --start-reset の候補。ユニットより先の FIFO に前のストリームの終わりが残る (Rev.01 の実機) ため、
+# 開始のたびに試し、次のストリームの先頭の残りが 0 になるかを確かめる診断用。
+START_RESETS = ('unit-output', 'channel-clock', 'ep-mode', 'ep-reset-dma')
 EP = 1  # EP 0x81
 EP_CTRL = 0xfdbd08 + 8 * (EP - 1)
 EP_STATUS = 0xfdbd0c + 8 * (EP - 1)
@@ -86,7 +90,7 @@ def image(build, ring, ring_size, marker=False):
 class UnitPath:
     """One use of the path: prepare() checks and saves, start() opens, restore() undoes everything."""
 
-    def __init__(self, control, feeder, ring, ring_size, evidence, marker=False):
+    def __init__(self, control, feeder, ring, ring_size, evidence, marker=False, start_reset=()):
         if ring_size % RECORD or ring_size % 512 or ring_size & 0x1f or ring_size > 0x00ffffe0:
             raise ValueError('ring size must be a multiple of 192, 512 and 32')
         self.control = control
@@ -99,6 +103,9 @@ class UnitPath:
         self.loaded = self.unit_set = self.channel_set = self.system_set = False
         self.generation = 0
         self.marker = marker
+        if set(start_reset) - set(START_RESETS):
+            raise ValueError(f'unknown start reset: {sorted(set(start_reset) - set(START_RESETS))}')
+        self.start_reset = tuple(start_reset)
         self.marker_written = False
 
     # 24bit以内は直接、それより上は0xBCのバンク窓で読み書きする。
@@ -139,7 +146,7 @@ class UnitPath:
             marker=mapped_read(self.control, MARKER | 0x80000000, RECORD) if self.marker else None,
             registers=[(offset, self.get(UNIT + offset)) for offset, _, restore in UNIT_SETUP if restore],
             system=[(address, self.get(address, 2)) for address, _ in SYSTEM_BITS],
-            ep_dma=dma, ep_ctrl=self.get(EP_CTRL),
+            ep_dma=dma, ep_ctrl=self.get(EP_CTRL), ep_mode=self.get(EP_MODE),
             channel=[(address, self.get(address)) for address in (CHANNEL, CHANNEL + 4)],
             channel_clock=self.get(CHANNEL_CLOCK) & CHANNEL_BIT,
             channel_reset=self.get(CHANNEL_RESET) & CHANNEL_BIT)
@@ -253,8 +260,29 @@ class UnitPath:
         if self.saved is None:
             raise RuntimeError('prepare() must run first')
         self.start_feeder()
+        if 'unit-output' in self.start_reset:
+            # 出力ブロックを止めてから設定し直す。
+            self.unit_set = True
+            for offset in (0x5004, 0x5000, 0x5008):
+                self.put(UNIT + offset, 0)
         self.set_up_unit()
+        if 'channel-clock' in self.start_reset:
+            # チャネル0をリセットに保ったまま、クロックを一度止めて入れ直す (bit 16 だけを変える)。
+            self.channel_set = True
+            self.put(CHANNEL_RESET, self.get(CHANNEL_RESET) | CHANNEL_BIT)
+            self.put(CHANNEL_CLOCK, self.get(CHANNEL_CLOCK) & ~CHANNEL_BIT)
+            self.put(CHANNEL_CLOCK, self.get(CHANNEL_CLOCK) | CHANNEL_BIT)
+            self.put(CHANNEL, 0)
+            self.put(CHANNEL_RESET, self.get(CHANNEL_RESET) & ~CHANNEL_BIT)
+        if 'ep-mode' in self.start_reset:
+            # 主CPUのポンプの前と同じ値を一度書いて、元へ戻す。
+            self.channel_set = True
+            self.enabled(1, EP_MODE, 0x85000000)
+            self.enabled(1, EP_MODE, self.saved['ep_mode'])
         self.set_up_channel()
+        if 'ep-reset-dma' in self.start_reset:
+            # DMA のモードにした後で、EP をもう一度リセットする。
+            self.reset_ep(0x00ff6000)
         self.set_system_bits()
         left = self.drain()
         if left:
@@ -333,6 +361,8 @@ class UnitPath:
             # source_firmware.cppのStopEndpointと同じ順で、EPの語を前像へ戻す。
             self.enabled(2, EP_DMA, saved['ep_dma'])
             self.enabled(8, EP_DMA, saved['ep_dma'])
+            if self.get(EP_MODE) != saved['ep_mode']:
+                self.enabled(1, EP_MODE, saved['ep_mode'])
             for address, value in reversed(saved['channel']):
                 self.put(address, value)
             for address, bit in ((CHANNEL_RESET, saved['channel_reset']),
@@ -363,7 +393,7 @@ class UnitPath:
             # 戻した値を読み、違うものを記録する。違いが残る場合は抜き差しが必要。
             checks = [(f'system {address:#x}', self.get(address, 2), value)
                       for address, value in saved['system']]
-            checks += [('EP_DMA', self.get(EP_DMA), saved['ep_dma'])]
+            checks += [('EP_DMA', self.get(EP_DMA), saved['ep_dma']), ('EP_MODE', self.get(EP_MODE), saved['ep_mode'])]
             checks += [(f'channel {address:#x}', self.get(address), value) for address, value in saved['channel']]
             checks += [(f'unit +{offset:#x}', self.get(UNIT + offset), value)
                        for offset, value in saved['registers']]
