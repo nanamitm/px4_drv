@@ -48,8 +48,8 @@ for platform in (('x86', 'x64') if args.platform == 'both' else (args.platform,)
     native = 'Win32' if platform == 'x86' else 'x64'
     out = root / 'build' / platform / 'Release-static'
     out.mkdir(parents=True, exist_ok=True)
-    for test in ('bootstrap', 'loader', 'session', 'usb_window', 'stream_input', 'transport', 'runtime', 'frontend_init', 'card', 'control_channel', 'stall', 'pump'):
-        own_project = test in ('transport', 'runtime', 'frontend_init', 'card', 'control_channel', 'stall', 'pump')
+    for test in ('bootstrap', 'loader', 'session', 'usb_window', 'stream_input', 'transport', 'runtime', 'frontend_init', 'card', 'control_channel', 'stall', 'pump', 'prefetch'):
+        own_project = test in ('transport', 'runtime', 'frontend_init', 'card', 'control_channel', 'stall', 'pump', 'prefetch')
         project = root / 'tests' / ('dt295_' + test + '_test.vcxproj' if own_project else 'dt295_upstream_test.vcxproj')
         command = [msbuild, str(project), '/nologo', '/v:minimal', '/p:Configuration=Release-static', '/p:Platform=' + native, '/p:TestName=' + test]
         result = subprocess.run(command, capture_output=True)
@@ -61,6 +61,9 @@ for platform in (('x86', 'x64') if args.platform == 'both' else (args.platform,)
         command = [str(out / ('dt295_' + test + '_test.exe'))]
         if test in ('transport', 'runtime'):
             command.append(str(firmware))
+        if test == 'prefetch':
+            # direct-fr-prefetch (DTP5) の起動と復元を、収録済みのバンドルと模擬の機器で確かめる。
+            command += [str(firmware.parent / 'dt295-direct-prefetch.bin'), str(firmware.parent / 'dt295-direct-fr.bin')]
         result = subprocess.run(command, capture_output=True)
         (out / ('dt295_' + test + '_run.log')).write_bytes(result.stdout + result.stderr)
         if result.returncode:

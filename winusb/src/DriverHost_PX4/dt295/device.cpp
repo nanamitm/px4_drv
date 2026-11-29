@@ -150,7 +150,7 @@ protected:
         // ReceiverManagerはOpen中に一覧ロックを保持するため、長いUSB初期化を最初の選局まで遅延する。
         if(!initialized_){
             auto command=channel_.Lock();
-            msg_info("DT295: initializing backend=%s\n",source_->Direct()?"direct-fr":"source-fr");
+            msg_info("DT295: initializing backend=%s\n",source_->Backend());
             transport_.Begin(120000);
             const int initialized=source_->Start(transport_.Callbacks());
             transport_.ReportTiming("initialize");
@@ -159,7 +159,7 @@ protected:
                 failed_=true;return initialized;
             }
             initialized_=true;
-            msg_info("DT295: initialized backend=%s\n",source_->Direct()?"direct-fr":"source-fr");
+            msg_info("DT295: initialized backend=%s\n",source_->Backend());
         }
         int rc=StopReader();tuned_=false;
         if(rc){failed_=true;return rc;}
@@ -487,7 +487,9 @@ int Device::Init(){
     }
     if(!stream)return -EINVAL;
     const auto backend=device_def_.configs.Get(L"FirmwareBackend",L"direct-fr");
-    const bool direct=backend==L"direct-fr";
+    // direct-fr-prefetchは補助コアの先読みを使う試験用の方式 (aux-prefetch-design.md)。配布設定の既定にはしない。
+    const bool prefetch=backend==L"direct-fr-prefetch";
+    const bool direct=prefetch || backend==L"direct-fr";
     if(!direct && backend!=L"source-fr"){
         msg_err("PIX-DT295: unsupported FirmwareBackend=%ls; use direct-fr or source-fr\n",backend.c_str());
         return -EINVAL;
@@ -497,11 +499,12 @@ int Device::Init(){
     // 旧配布INIの既定の組も、外部ファイルを必要とせずに移行できる。
     const auto legacy_path=direct ? LegacyDirectFirmwarePath : LegacySourceFirmwarePath;
     const auto legacy_digest=direct ? LegacyDirectFirmwareSha256 : LegacySourceFirmwareSha256;
-    if ((!path.empty() || !digest.empty()) && (path != legacy_path || digest != legacy_digest)) {
+    // direct-fr-prefetchには旧配布INIの組がないため、外部ファイルの指定はすべて断る。
+    if ((!path.empty() || !digest.empty()) && (prefetch || path != legacy_path || digest != legacy_digest)) {
         msg_err("PIX-DT295: external firmware support has been removed. Remove SourceFirmwarePath and SourceFirmwareSha256 to use embedded %ls firmware.\n", backend.c_str());
         return -EINVAL;
     }
-    auto source=std::make_unique<SourceFirmware>(direct);
+    auto source=std::make_unique<SourceFirmware>(direct,prefetch);
     const auto rc=source->LoadEmbedded();
     if(rc)return rc;
     usb_ = std::make_shared<UsbHandles>(usb_dev_.dev, usb_dev_.winusb);
