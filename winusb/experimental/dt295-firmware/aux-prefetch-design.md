@@ -287,10 +287,11 @@ DTP5 を加えた後に組み直した DTP3 と DTP4 は、収録済みのバン
 
 ### 未確認の事項
 
-- 試験 2 の 2 回目と、数時間の受信
-- 試験 3 (`card_stream_stress` で、受信と内蔵カードの APDU を同時に動かす)
-- BS の受信、受信中の USB 抜去
-- 先読みで SERVICE の回数が増える条件 (地デジで約 2.3 倍) が、カード通信と C/N の読み出しの待ち時間に与える影響
+段階 3 の実機確認の時点で未確認だった、試験 2 の 2 回目、数時間の受信、試験 3、BS の受信、受信中の USB 抜去は、下の「残りの試験の結果」で確かめました。
+その結果から、次の事項が残っています。
+
+- 数時間の受信で、両方式とも CC の不連続が 1〜2 件出る原因 (下の「CC の不連続」)
+- 地デジでの試験 3。カード通信の待ち時間への影響は、CS での試験 3 でだけ比べています
 
 ## 残りの試験の手順
 
@@ -313,6 +314,17 @@ msbuild winusb\tests\channel_switch_stress.vcxproj /p:Configuration=Release-stat
 ```cmd
 cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /I include tests\card_stream_stress.cpp winscard.lib
 ```
+
+試験 3 の `WinSCard.dll` も、試験用の DriverHost と同じ IPC 名で組みます。WinSCard_PX4 のプロジェクトは `RtlSdrIsolatedTest` を持たず、そのまま組むと通常の通信名で録画ソフトの DriverHost へ接続しようとするためです。
+`PX4_ISOLATED_TEST_HOST` は環境変数 `CL` で渡し、出力先を通常の版と分けます。
+
+```powershell
+$env:CL = '/DPX4_ISOLATED_TEST_HOST'
+msbuild winusb\src\WinSCard_PX4\WinSCard_PX4.vcxproj /t:Rebuild /p:Configuration=Release-static /p:Platform=x64 /p:SolutionDir="$PWD\winusb\" /p:OutDir="$PWD\winusb\build\x64\winscard-isolated\" /p:IntDir="$PWD\winusb\build\x64\winscard-isolated\obj\"
+Remove-Item Env:CL
+```
+
+できた DLL に試験用の通信名の接尾辞 `_RTLSDR_TEST` が含まれていることを確かめてから、試験のフォルダーへ置きます。
 
 試験用の DriverHost と BonDriver は `winusb\build\x64\rtlsdr-test` にできます。
 試験のフォルダーへ、`DriverHost_PX4.exe`、`BonDriver_PX4.dll` を `BonDriver_DT295.dll` へ名前を変えたもの、`winusb\pkg\BonDriver_PX4` の `BonDriver_DT295.ini`、`BonDriver_PX4-T.ChSet.txt`、`BonDriver_PX4-S.ChSet.txt`、試験ツールを置きます。
@@ -366,3 +378,82 @@ BonDriver のチャンネル空間は、0 が地デジ (チャンネル 0 が 13
 - `restoration verified` (終了時の復元)。代わりに `restore; USB power cycle required` が出た場合は、USB を抜き差ししてから次の試験を行います
 
 試験の後は、試験用のホストが自分で終了したこと (`DriverHost_PX4.exe` が試験のフォルダーから動いていないこと) と、録画ソフトのプロセスが試験の前と変わっていないことを確かめます。
+
+## 残りの試験の結果
+
+2026年11月29日から30日に、上の手順の検証環境で、Rev.01 の実機に地デジと BS/CS のアンテナをつなぎ、内蔵カードリーダーにカードを挿して試験しました。
+ビルドはすべて x64 の Release-static で、`direct-fr` と `direct-fr-prefetch` は同じ DriverHost の実行ファイルを `FirmwareBackend` だけ変えて使っています。
+試験 2 の 2 回目だけは、手順のとおり `CnMinInterval` を 0 にした別のビルドです。
+
+### 一覧
+
+| 試験 | 条件 | `direct-fr` | `direct-fr-prefetch` |
+|---|---|---|---|
+| BS と選局の繰り返し | BS01/TS0 と BS01/TS1、10 周期、各 15 秒 | 1,730,560 パケット、異常 0、空受信 0 | 同左 |
+| 試験 3 | CS ND06、基準 20 秒、並行 60 秒 | APDU 699 回成功、失敗 0、並行区間の異常 0 | APDU 700 回成功、失敗 0、並行区間の異常 0 |
+| 試験 2 の 2 回目 | CS ND06、60 分、C/N を 250 ミリ秒ごと | (行っていません) | 93,656,064 パケット、異常 0、停止なし |
+| 数時間の受信 | CS ND06、240 分、信号レベルを 1 秒ごと | 374,626,304 パケット、CC の不連続 2 件、停止なし | 374,626,304 パケット、CC の不連続 2 件、停止なし |
+| 数時間の受信 | 地デジ 13ch、240 分、信号レベルを 1 秒ごと | 286,835,712 パケット、CC の不連続 2 件、停止なし | 286,835,712 パケット、CC の不連続 1 件、停止なし |
+| 受信中の USB 抜去 | 地デジ 13ch | (行っていません) | ホストは止まらずに終了し、挿し直した後の受信は異常 0 |
+
+すべての受信で、同期の異常と TEI は 0 件でした (USB 抜去の瞬間を除く)。
+`direct-fr-prefetch` のすべての起動で `auxiliary core prefetch running` が記録され、起動、世代、停止の失敗の行は出ていません (USB 抜去の後を除く)。
+USB 抜去の試験を除くすべての終了で、復元の照合が一致し、試験用のホストは自分で終了しました。
+
+### SERVICE と未送信量
+
+DriverHost の受信の終わりのログの値です。「3/4 超」はリングの 3/4 を超えた SERVICE の回数です。
+
+| 試験 | 方式 | SERVICE 1 回の最大 | 未送信量の最大 | 3/4 超 |
+|---|---|---|---|---|
+| BS と選局の繰り返し (最後の受信) | `direct-fr` | 107.7 ms | 237,975 バイト | 0 |
+| | `direct-fr-prefetch` | 3.2 ms | 1,133 バイト | 0 |
+| 試験 3 | `direct-fr` | 107.5 ms | 536,052 バイト | 0 |
+| | `direct-fr-prefetch` | 148.0 ms | 738,350 バイト | 0 |
+| 試験 2 の 2 回目 | `direct-fr-prefetch` | 16.2 ms | 1,340 バイト | 0 |
+| CS の 240 分 | `direct-fr` | 274.8 ms | 3,156,641 バイト | 0 |
+| | `direct-fr-prefetch` | 23.9 ms | 1,337 バイト | 0 |
+| 地デジの 240 分 | `direct-fr` | 15.6 ms | 524 バイト | 0 |
+| | `direct-fr-prefetch` | 22.0 ms | 1,358 バイト | 0 |
+
+- CS の 240 分では、`direct-fr` の未送信量が一度 1 MiB を超え、停止の調査用の記録 (`StallTraceDir`) が作られました。受信開始から約 3 時間 39 分の時点です。1 回で 1024 ブロック以上送った SERVICE は 33 回で、1 ブロックあたり 96.2 µs でした。`direct-fr-prefetch` では、未送信量は 240 分を通して約 1.3 KB 以下でした
+- 試験 3 では、`direct-fr-prefetch` の未送信量と SERVICE の最大時間が `direct-fr` より大きくなりました。各方式 1 回ずつの値のため、方式の差かばらつきかは区別できていません。「速くないように見えた理由」の、待ちの回数の上限で戻る SERVICE の値である可能性は、この試験では確かめていません
+- 試験 3 の `direct-fr` の値 (未送信量の最大 536,052 バイト、3/4 超 0 回) は、[pix-dt295.md](../../docs/pix-dt295.md) の記録 (約 5.85 MB、28 回) より大幅に小さい値です。記録との条件の違いは調べていません
+- SERVICE の回数は、地デジの 240 分で `direct-fr` が 36,950,666 回、`direct-fr-prefetch` が 35,892,064 回で、段階 3 の実機確認の短い受信で見た約 2.3 倍の差は出ていません
+
+### カード通信と C/N の読み出し
+
+- 試験 3 の APDU の成功数は、`direct-fr` が 699 回、`direct-fr-prefetch` が 700 回で、先読みによる減少は見られませんでした
+- 信号レベルの取得 1 回の最大時間は、CS の 240 分で `direct-fr` が 152.6 ms、`direct-fr-prefetch` が 2.2 ms、地デジの 240 分で 4.0 ms と 1.9 ms でした。CS の `direct-fr` の値は、同じ制御ロックを使う長い SERVICE を待った分と考えられます
+- 試験 2 の 2 回目では、C/N を 14,400 回読み、取得 1 回の最大時間は 6.1 ms でした。1 回目 (最大 87.1 ms) と合わせ、`direct-fr-prefetch` は旧 DTP2 が止まった条件で 60 分ずつ 2 回、停止なしで受信しました
+
+### CC の不連続
+
+数時間の受信の 4 回すべてで、CC の不連続が出ました。
+
+| 受信 | 方式 | 受信ツール | DriverHost の受信段 (`cc_jump`) | 位置 (受信開始からの時間) |
+|---|---|---|---|---|
+| CS の 240 分 | `direct-fr` | 2 件 | 1 件 | PID 0x0601 と 0x1201、どちらも約 57 分 |
+| | `direct-fr-prefetch` | 2 件 | 1 件 | PID 0x0604 が約 70 分、PID 0x1201 が約 100 分 |
+| 地デジの 240 分 | `direct-fr` | 2 件 | 2 件 | PID 0x0150、約 87 分と約 117 分 |
+| | `direct-fr-prefetch` | 1 件 | 1 件 | PID 0x0150、約 155 分 |
+
+- 先読みのない `direct-fr` でも同じ程度に出ているため、補助コアの先読みで新たに生じたものではないと判断しました
+- 不連続が出た分の 1 分あたりのパケット数は、ほかの分と同じでした。同じ時刻に未送信量は増えておらず、リングの溢れや受信の停止とは結び付いていません。CS の `direct-fr` で未送信量が 1 MiB を超えた時刻とも、約 2 時間 40 分離れています
+- 地デジでは、両方式とも PID 0x0150 にだけ出ています
+- CS で受信ツールと DriverHost の受信段の件数が合わない理由と、不連続が放送側で生じたものか機器側の TS の経路で生じたものかは、まだ区別できていません
+
+### 地デジの受信が始まらなかった試験
+
+最初の連続試験では、月曜日の 4 時 20 分に地デジ 13ch を選局し、復調器がロックしませんでした (`no lock`、選局の結果 -121)。
+同じ日の 6 時に同じ条件で選局すると、ロックして 240 分受信できました。
+放送の休止の時間帯だった可能性がありますが、確かめていません。夜間に地デジの長時間の試験を組む場合は、選局の失敗だけを間隔を空けて再試行すると、試験の順番を崩さずに済みます。
+
+### 受信中の USB 抜去
+
+`direct-fr-prefetch` で地デジ 13ch を受信中に、PIX-DT295 の USB ケーブルを抜きました。
+
+- 抜くまでの約 1.4 分は、同期、TEI、CC の異常が 0 件でした。DriverHost の受信段は、抜いた瞬間の TEI を 3 件数えています
+- DriverHost は制御転送の失敗 (`errno=-5`) で受信を終え、補助コアについて `did not release the TS ring ... holding the core`、復元について `restore; USB power cycle required` (`result=-19`) を記録しました。どちらも機器がない状態での失敗です
+- 受信ツールは TS が 10 秒届かないことを検出して終わり、試験用のホストは抜いてから約 24 秒後に自分で終了しました
+- 挿し直した後に同じフォルダーから起動すると、補助コアが起動し、約 1 秒でロックして、2 分間 (2,390,016 パケット) を異常なく受信しました。終了時の復元の照合も一致しています
