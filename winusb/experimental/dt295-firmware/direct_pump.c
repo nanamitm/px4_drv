@@ -54,19 +54,38 @@ static unsigned available(unsigned from, unsigned to)
     return to >= from ? to - from : RING_SIZE - from + to;
 }
 
-static uint32_t ring_word(unsigned cursor)
+#ifdef DTP_STAGED
+/* 補助コアの先読みの段 (aux-prefetch-design.md)。補助コアがリングを 512 バイトずつ 8 枠へ写し、
+   主CPUからは 0x017a0000 から見える。リング長は 4 KiB の倍数のため、リングの位置の塊の番号の
+   下位 3 ビットがそのまま枠の番号になる (世代はリングの位置 0 から始まる)。 */
+#define STAGE_MAIN 0x017a0000u
+#define STAGE_HEAD 0x017a3d00u
+#define STAGE_TAIL 0x017a3d40u
+#define STAGE_SLOTS 8u
+#define RING_BURSTS (RING_SIZE / 512u)
+/* 常駐コアは BSS を使えないため、段から読むかは引数で渡す。 */
+#define STAGED_PARAM , unsigned staged
+#define STAGED_ARG , staged
+#define SOURCE_WORD(offset) (staged ? DTP_MMIO(STAGE_MAIN + (((offset) >> 9 & (STAGE_SLOTS - 1)) << 9) +                                                ((offset) & 511u))                                     : DTP_MMIO(RING_BASE + (offset)))
+#else
+#define SOURCE_WORD(offset) DTP_MMIO(RING_BASE + (offset))
+#define STAGED_PARAM
+#define STAGED_ARG
+#endif
+
+static uint32_t ring_word(unsigned cursor STAGED_PARAM)
 {
     unsigned aligned = cursor & ~3u;
-    uint32_t first = DTP_MMIO(RING_BASE + aligned);
+    uint32_t first = SOURCE_WORD(aligned);
     unsigned shift = (cursor & 3u) * 8;
     if (!shift)
         return first;
-    return (first << shift) | (DTP_MMIO(RING_BASE + advance(aligned, 4)) >> (32 - shift));
+    return (first << shift) | (SOURCE_WORD(advance(aligned, 4)) >> (32 - shift));
 }
 
-static unsigned sync_at(unsigned cursor)
+static unsigned sync_at(unsigned cursor STAGED_PARAM)
 {
-    return ring_word(cursor) >> 24 == 0x47;
+    return ring_word(cursor STAGED_ARG) >> 24 == 0x47;
 }
 
 __attribute__((noinline)) static void pump(uint32_t *packet)
@@ -74,6 +93,12 @@ __attribute__((noinline)) static void pump(uint32_t *packet)
     unsigned cursor = packet[6], budget = packet[7], state = packet[8];
     unsigned phase = state & 255, offset = state >> 8;
     unsigned sent = 0, error = 0, producer = 0;
+#ifdef DTP_STAGED
+    /* 要求の word 9 の bit 0 で段から読む。0 なら今までどおりリングから読む。
+       段を使う間は、取り込みの読み出し位置は補助コアが進めるため、ここでは書かない。 */
+    unsigned staged = packet[9] & 1;
+    unsigned stage_tail = staged ? DTP_MMIO(STAGE_TAIL) : 0, stage_burst = cursor >> 9;
+#endif
     /* 1回の要求で最大2048ブロック (1 MiB) を送る。要求と応答の往復の間は送出が止まるため、
        512ブロックではCSのレコードの生成量に届かなかった。待機の上限もブロック数に合わせて広げる。 */
     if (cursor >= RING_SIZE || !budget || budget > 2048 ||
@@ -91,6 +116,18 @@ __attribute__((noinline)) static void pump(uint32_t *packet)
             break;
         }
         unsigned pending = available(cursor, producer);
+#ifdef DTP_STAGED
+        if (staged) {
+            /* 送れるのは段に写された分だけ。カーソルは枠 stage_tail の塊の中にある。 */
+            unsigned held = DTP_MMIO(STAGE_HEAD) - stage_tail;
+            if (held > STAGE_SLOTS) {
+                error = 3;
+                break;
+            }
+            held *= 512u;
+            pending = held > (cursor & 511u) ? held - (cursor & 511u) : 0;
+        }
+#endif
         if (state == UNALIGNED) {
             if (pending < 3 * 192)
                 continue;
@@ -98,7 +135,7 @@ __attribute__((noinline)) static void pump(uint32_t *packet)
                余りだけ使い、先頭からのTSをホストへ渡して既存フレーマーに同期を回復させる。 */
             unsigned at;
             for (at = 0, offset = 0; at + 3 * 192 <= pending; ++at) {
-                if (sync_at(at) && sync_at(at + 192) && sync_at(at + 384))
+                if (sync_at(at STAGED_ARG) && sync_at(at + 192 STAGED_ARG) && sync_at(at + 384 STAGED_ARG))
                     break;
                 if (++offset == 192)
                     offset = 0;
@@ -123,7 +160,7 @@ __attribute__((noinline)) static void pump(uint32_t *packet)
         /* DMAのレコード長は同期バイトの値によらず192バイト。同期異常もそのまま転送し、
            ホストの188バイトフレーマーで回復する。単発の破損で録画全体を停止させない。 */
         for (unsigned word = 0; word < 128; ++word) {
-            DTP_FIFO_WRITE(ring_word(cursor));
+            DTP_FIFO_WRITE(ring_word(cursor STAGED_ARG));
             phase += 4;
             if (phase == 188) {
                 cursor = advance(cursor, 8);
@@ -135,10 +172,21 @@ __attribute__((noinline)) static void pump(uint32_t *packet)
         DTP_MMIO(SELECTOR) = 8;
         DTP_MMIO(FIFO_STATUS) = 4;
         DTP_MMIO(SELECTOR) = 15;
-        unsigned tail = offset + phase;
-        if (tail >= 192)
-            tail -= 192;
-        DTP_MMIO(LIMIT) = cursor >= tail ? cursor - tail : RING_SIZE + cursor - tail;
+#ifdef DTP_STAGED
+        if (staged) {
+            /* カーソルが越えた塊の枠を補助コアへ返す。 */
+            unsigned burst = cursor >> 9;
+            stage_tail += burst >= stage_burst ? burst - stage_burst : burst + RING_BURSTS - stage_burst;
+            stage_burst = burst;
+            DTP_MMIO(STAGE_TAIL) = stage_tail;
+        } else
+#endif
+        {
+            unsigned tail = offset + phase;
+            if (tail >= 192)
+                tail -= 192;
+            DTP_MMIO(LIMIT) = cursor >= tail ? cursor - tail : RING_SIZE + cursor - tail;
+        }
         state = (offset << 8) | phase;
         ++sent;
     }
