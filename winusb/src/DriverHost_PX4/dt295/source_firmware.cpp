@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <string>
+#include <utility>
 
 namespace px4::dt295 {
 namespace {
@@ -20,6 +21,21 @@ constexpr uint32_t Protect = 0xfd814c, EndpointControl = 0xfdbc14, EndpointBuffe
 constexpr uint32_t Ring = 0x8138ec00, RingSize = 0x600000, Run = 0x01902010, Clock = 0x01900404;
 constexpr uint8_t Gr = 0x10, Sat = 0x11;
 constexpr char BootDigest[] = "0bdf3af8c2d4ab49edd69740bd751e698e337e2df542ac4cedcbe4ba99c3e9b0";
+
+// 補助コア (ユニット0x017 のFRコア) の先読み (direct-fr-prefetch、aux_prefetch.s)。補助コアのRAMは16 KiBで、
+// 主CPUからは0x017a0000、補助コアからは0x000a0000に見える。段 (512バイト × 8枠) は先頭の4 KiB、
+// イメージは0x000a1000から、メールボックスは0x000a3c00から64バイトおきに置く。
+// 主CPUが補助コアのRAMへ書くと前後の語を少し前に読んだ値で書き戻すため、2つのコアが書く語を64バイトずつ離す。
+constexpr uint32_t AuxRam = 0x017a0000, AuxRamSize = 0x4000, AuxImage = AuxRam + 0x1000, AuxEntry = 0x000a1000;
+constexpr uint32_t AuxCluster = 0x01700000, AuxVector = 0x017ffffc;
+constexpr uint32_t AuxMailbox = AuxRam + 0x3c00, AuxMailboxSize = 0x180;
+constexpr uint32_t AuxSig = AuxMailbox, AuxAlive = AuxMailbox + 0x40, AuxRun = AuxMailbox + 0x80,
+    AuxAck = AuxMailbox + 0xc0, AuxHead = AuxMailbox + 0x100, AuxTail = AuxMailbox + 0x140;
+constexpr uint32_t AuxSignature = 0x50415031; // "PAP1"
+// 補助コアの1周は数µsで、BC制御転送の1往復 (約3 ms) より十分短い。署名、周回、世代の応答はこの期限の中で待つ。
+constexpr uint32_t AuxLimitMs = 1000;
+// 電源投入直後のリセットとクロックの語 (0x01700000、0x01700004)。Rev.01 の実機で観測した値 (research.md)。
+constexpr uint8_t AuxPowerOn[] = {0x00,0x02,0x00,0xff, 0x0d,0x8f,0x7f,0xf3};
 
 struct Register { uint32_t address; unsigned width; uint32_t value; };
 constexpr Register Registers[] = {
@@ -69,7 +85,7 @@ std::string Digest(const Bytes &bytes)
 
 int SourceFirmware::Failure(const char *stage, int code) const
 {
-    msg_err("PIX-DT295 %s: %s failed (result=%d)\n", direct_ ? "direct-fr" : "source-fr", stage, code);
+    msg_err("PIX-DT295 %s: %s failed (result=%d)\n", Backend(), stage, code);
     return code;
 }
 
@@ -77,17 +93,19 @@ int SourceFirmware::LoadEmbedded()
 {
     const uint8_t *bytes = nullptr;
     size_t size = 0;
-    if (!platform::EmbeddedBundle(direct_, bytes, size))
+    if (!(prefetch_ ? platform::EmbeddedPrefetchBundle(bytes, size) : platform::EmbeddedBundle(direct_, bytes, size)))
         return Failure("embedded bundle", -ENOENT);
     if (!bytes || size < 16 || size > 32768)
         return Failure("bundle size", -EINVAL);
-    // DTP3/4はDriverHostの組み込み初期化列を使う。
-    if (Be(bytes) != (direct_ ? 0x44545033u : 0x44545034u))
+    // DTP3/4/5はDriverHostの組み込み初期化列を使う。DTP5は段から読む常駐コアと補助コアのイメージを持つ。
+    if (Be(bytes) != (prefetch_ ? 0x44545035u : direct_ ? 0x44545033u : 0x44545034u))
         return Failure("bundle backend magic", -EINVAL);
 
-    const std::array sections{&resident_, &adapter_, &hook_};
-    // 本体は0x000e1060からresident.ldの上限0x000e2000まで。
-    const size_t limits[] = {0xfa0, 0x60, 8};
+    std::vector<Bytes *> sections{&resident_, &adapter_, &hook_};
+    if (prefetch_)
+        sections.push_back(&aux_);
+    // 本体は0x000e1060からresident.ldの上限0x000e2000まで。補助コアのイメージはメールボックスの手前まで。
+    const size_t limits[] = {0xfa0, 0x60, 8, 0x2000};
     size_t offset = 4 + 4 * sections.size();
     if (size < offset)
         return Failure("bundle size", -EINVAL);
@@ -100,7 +118,7 @@ int SourceFirmware::LoadEmbedded()
     }
     if (offset != size || hook_ != Bytes{0x9b,0xec,0x10,0,0x97,0x0c,0x9f,0xa0})
         return Failure("bundle hook or trailing data", -EINVAL);
-    for (auto *section : {&resident_, &adapter_})
+    for (auto *section : {&resident_, &adapter_, &aux_})
         section->resize((section->size() + 3) & ~size_t(3));
     bool satellite = false;
     for (size_t i = 0; i < FrontendInit.size();) {
@@ -464,6 +482,10 @@ int SourceFirmware::Start(dt295_io io)
         PrepareDirectI2c();
         stage = "PIF1 install";
         InstallPif();
+        if (prefetch_) {
+            stage = "auxiliary core start";
+            StartAux();
+        }
         stage = "frontend initialization";
         InitializeFrontend();
         stage = "TS engine snapshot";
@@ -751,6 +773,7 @@ int SourceFirmware::Capture(bool enable)
                     static_cast<unsigned long long>(ring_high_));
             ring_services_ = ring_high_ = 0;
             ring_peak_ = 0;
+            ReleaseStage();
             StopRing();
             StopEndpoint();
             return 0;
@@ -777,6 +800,8 @@ int SourceFirmware::Capture(bool enable)
         stream_phase_ = 0xffffffff;
         if (direct_)
             StartEndpoint();
+        // 読み出し位置の初期化の後、取り込みの開始の前に、新しい世代の段を補助コアへ渡す。
+        HandOverStage();
         ring_running_ = true;
         Put(Run, 0x02000000);
         return 0;
@@ -814,6 +839,11 @@ int SourceFirmware::Service()
         if (direct_) {
             const auto phase = Encode(stream_phase_);
             payload.insert(payload.end(), phase.begin(), phase.end());
+        }
+        // 要求のword 9のbit 0で、ポンプが段から読む。段を使わない間は今までどおり0のまま送る。
+        if (staged_) {
+            const auto stage = Encode(1);
+            payload.insert(payload.end(), stage.begin(), stage.end());
         }
         const auto reply = Exchange(4, payload);
         const auto next = Be(&reply[24]), count = Be(&reply[28]), result = Be(&reply[40]);
@@ -867,8 +897,156 @@ void SourceFirmware::StopRing()
     ring_running_ = false;
 }
 
+bool SourceFirmware::AuxWait(uint32_t address, uint32_t value)
+{
+    const auto start = io_.now_ms(io_.opaque);
+    while (Get(address) != value)
+        if (io_.now_ms(io_.opaque) - start >= AuxLimitMs)
+            return false;
+    return true;
+}
+
+// 補助コアの起動。前像の保存と照合の後にイメージを書き、署名と周回の進みで起動を確かめる。
+// 起動に失敗しても受信は続けられるため、コアを保持して前像へ戻し、このセッションは段を使わない。
+// 前像へ戻せない場合だけ例外を返し、Startを失敗させる。
+void SourceFirmware::StartAux()
+{
+    const auto cluster = MappedRead(AuxCluster, 8), vector = MappedRead(AuxVector, 4);
+    if (cluster != Bytes(std::begin(AuxPowerOn), std::end(AuxPowerOn)) || vector != Bytes(4)) {
+        // 別のプログラムが補助コアを動かした後の可能性がある。何も書かずに段を使わない。
+        msg_warn("PIX-DT295 %s: auxiliary core is not in its power-on state (%08x %08x vector=%08x); "
+            "this session uses the direct pump\n", Backend(), Be(cluster.data()), Be(cluster.data() + 4), Be(vector.data()));
+        return;
+    }
+    aux_ram_ = MappedRead(AuxRam, AuxRamSize);
+    aux_cluster_ = cluster;
+    aux_vector_ = vector;
+    aux_saved_ = true;
+    const char *step = "image";
+    try {
+        MappedWrite(AuxImage, aux_);
+        if (MappedRead(AuxImage, aux_.size()) != aux_)
+            throw -EIO;
+        step = "mailbox";
+        MappedWrite(AuxMailbox, Bytes(AuxMailboxSize));
+        if (MappedRead(AuxMailbox, AuxMailboxSize) != Bytes(AuxMailboxSize))
+            throw -EIO;
+        step = "vector";
+        // ベクターの書き込みは読み戻しに現れないことがある (PAF1の診断)。起動の確認は署名と周回で行う。
+        Put(AuxVector, AuxEntry);
+        const auto echoed = Get(AuxVector);
+        if (echoed && echoed != AuxEntry)
+            throw -EIO;
+        step = "release";
+        // PAF1の診断 (aux_probe.py) で起動を確かめた順。すべてのリセットとクロックを入れてから戻し、コアを放す。
+        constexpr std::pair<uint32_t, uint32_t> release[] = {
+            {4, 0xffffffff}, {0, 0xffffffff}, {4, 0x00800000}, {4, 0}, {0, 0xfffcffff}};
+        for (const auto &word : release)
+            Put(AuxCluster + word.first, word.second);
+        step = "signature";
+        if (!AuxWait(AuxSig, AuxSignature))
+            throw -ETIMEDOUT;
+        step = "heartbeat";
+        const auto alive = Get(AuxAlive), start = io_.now_ms(io_.opaque);
+        while (Get(AuxAlive) == alive)
+            if (io_.now_ms(io_.opaque) - start >= AuxLimitMs)
+                throw -ETIMEDOUT;
+        aux_ready_ = true;
+        msg_info("PIX-DT295 %s: auxiliary core prefetch running (image=%zu bytes)\n", Backend(), aux_.size());
+    } catch (int error) {
+        msg_warn("PIX-DT295 %s: auxiliary core start failed at %s (result=%d); this session uses the direct pump\n",
+            Backend(), step, error);
+        RestoreAux();
+    }
+}
+
+// 取り込みの開始の前に、補助コアへ新しい世代を渡す。補助コアは世代が変わると段を空にし、
+// 取り込みの読み出し位置から写し始める。選局のたびに前のチャンネルの塊を段に残さないため。
+void SourceFirmware::HandOverStage()
+{
+    staged_ = false;
+    if (!aux_ready_)
+        return;
+    try {
+        Put(AuxTail, 0);
+        if (!++aux_generation_)
+            aux_generation_ = 1;
+        Put(AuxRun, aux_generation_);
+        if (!AuxWait(AuxAck, aux_generation_))
+            throw -ETIMEDOUT;
+        // 取り込みを始める前のため、補助コアはまだ塊を写していない。
+        if (Get(AuxHead))
+            throw -EPROTO;
+        staged_ = true;
+    } catch (int error) {
+        msg_warn("PIX-DT295 %s: auxiliary core did not accept generation %u (result=%d); "
+            "holding the core, the direct pump serves this session\n", Backend(), aux_generation_, error);
+        HoldAux();
+    }
+}
+
+// 取り込みの停止と設定の前に、補助コアからリングと読み出し位置を取り戻す (smpn2/pix-dt295 の prefetch::release と同じ順)。
+void SourceFirmware::ReleaseStage()
+{
+    if (!staged_)
+        return;
+    staged_ = false;
+    try {
+        Put(AuxRun, 0);
+        if (!AuxWait(AuxAck, 0))
+            throw -ETIMEDOUT;
+    } catch (int error) {
+        // 補助コアはUSBに触れないため、どの時点で保持しても主CPUのEP0は止まらない。
+        msg_warn("PIX-DT295 %s: auxiliary core did not release the TS ring (result=%d); holding the core\n",
+            Backend(), error);
+        HoldAux();
+    }
+}
+
+// コアを保持し、周回が止まったことを確かめる。確かめられなければ、補助コアがリングを書き続ける恐れがあるため例外を返す。
+void SourceFirmware::HoldAux()
+{
+    aux_ready_ = staged_ = false;
+    Put(AuxCluster + 4, 0xffffffff);
+    Put(AuxCluster, 0xffffffff);
+    const auto halted = MappedRead(AuxCluster, 8);
+    const auto first = Get(AuxAlive), second = Get(AuxAlive);
+    if (!(halted[1] & 2) || !(halted[7] & 0x80) || first != second) {
+        msg_err("PIX-DT295 %s: auxiliary core hold unverified (%08x %08x alive=%08x->%08x)\n", Backend(),
+            Be(halted.data()), Be(halted.data() + 4), first, second);
+        throw -EIO;
+    }
+}
+
+void SourceFirmware::RestoreAux()
+{
+    if (!aux_saved_)
+        return;
+    HoldAux();
+    MappedWrite(AuxRam, aux_ram_);
+    MappedWrite(AuxVector, aux_vector_);
+    // 保持のままではクロックの語が電源投入直後の値に戻らない (ユニット0x016 の診断、README.md)。保存した語を書き戻す。
+    MappedWrite(AuxCluster, Bytes(aux_cluster_.begin(), aux_cluster_.begin() + 4));
+    MappedWrite(AuxCluster + 4, Bytes(aux_cluster_.begin() + 4, aux_cluster_.end()));
+    if (MappedRead(AuxRam, AuxRamSize) != aux_ram_ || MappedRead(AuxVector, 4) != aux_vector_ ||
+        MappedRead(AuxCluster, 8) != aux_cluster_) {
+        msg_err("PIX-DT295 %s: auxiliary core RAM, vector or reset words differ from their preimage\n", Backend());
+        throw -EIO;
+    }
+    aux_saved_ = false;
+}
+
 void SourceFirmware::Restore()
 {
+    // 取り込みを止める前にリングを取り戻し、補助コアを保持して前像へ戻す。取り込みの停止が期限を過ぎても
+    // 補助コアを動かしたままにしないため。失敗しても残りの復元を続け、最後に結果を返す。
+    int aux_error = 0;
+    try {
+        ReleaseStage();
+        RestoreAux();
+    } catch (int error) {
+        aux_error = error;
+    }
     StopRing();
     StopEndpoint();
     if (ts_changed_) {
@@ -901,6 +1079,8 @@ void SourceFirmware::Restore()
         Write(i->address, i->bytes, i->address == Hook || i->address == Stage ? i->bytes.size() : 4, true);
     if (Read(Boot, BootSize) != boot_ || Read(0x82008, 2) != Bytes(2))
         throw -EIO;
+    if (aux_error)
+        throw aux_error;
     if (sleep_error)
         throw sleep_error;
 }
@@ -915,6 +1095,9 @@ int SourceFirmware::Close()
         ts_saved_.clear();
         i2c_saved_.clear();
         board_saved_.clear();
+        aux_ram_.clear();
+        aux_cluster_.clear();
+        aux_vector_.clear();
         clock_changed_ = ts_changed_ = false;
         ready_ = satellite_ = tuned_ = false;
         msg_info("PIX-DT295 %s: boot RAM and TS engine restoration verified (TS ring SDRAM is not restored)\n",

@@ -12,8 +12,14 @@ extern "C" {
 namespace px4::dt295 {
 class SourceFirmware {
 public:
-    explicit SourceFirmware(bool direct = false) : direct_(direct) {}
+    // prefetchは試験用のdirect-fr-prefetch (DTP5)。direct-frと同じ主CPUの経路で、補助コアの先読みの段から読む。
+    explicit SourceFirmware(bool direct = false, bool prefetch = false) : direct_(direct || prefetch), prefetch_(prefetch) {}
     bool Direct() const { return direct_; }
+    bool Prefetch() const { return prefetch_; }
+    // ログに使う方式名。
+    const char *Backend() const { return prefetch_ ? "direct-fr-prefetch" : direct_ ? "direct-fr" : "source-fr"; }
+    // 今のストリームが補助コアの段から読むときにtrue。補助コアの起動や応答に失敗した後はリングから直接読む。
+    bool Staged() const { return staged_; }
     int LoadEmbedded();
     int Start(dt295_io io);
     // 衛星のtsidが0〜7のときは相対TS番号として扱い、TMCCから実際のTSIDを求める。
@@ -74,11 +80,23 @@ private:
     void StopRing();
     void Restore();
     void RecordRing(uint32_t producer);
+    // 補助コア (ユニット0x017) の先読み。aux-prefetch-design.mdの「段階 3 の組み込み計画」の手順。
+    void StartAux();
+    void HandOverStage();
+    void ReleaseStage();
+    void HoldAux();
+    void RestoreAux();
+    bool AuxWait(uint32_t address, uint32_t value);
     int Failure(const char *stage, int code) const;
 
-    const bool direct_;
+    const bool direct_, prefetch_;
     dt295_io io_{};
-    Bytes resident_, adapter_, hook_, boot_;
+    Bytes resident_, adapter_, hook_, boot_, aux_;
+    // 補助コアのRAM、リセットとクロックの語、ベクターの前像。aux_saved_の間だけ有効で、Restoreで戻す。
+    Bytes aux_ram_, aux_cluster_, aux_vector_;
+    uint32_t aux_generation_ = 0;
+    // aux_ready_: 補助コアが動いていて次のストリームへ段を渡せる。staged_: 今のストリームが段を使う。
+    bool aux_saved_ = false, aux_ready_ = false, staged_ = false;
     std::vector<Preimage> direct_saved_, ts_saved_, i2c_saved_, board_saved_;
     mb86H_stream_input input_{};
     uint32_t clock_ = 0, sequence_ = 0, cursor_ = 0, tsid_ = 0;

@@ -16,6 +16,14 @@ bool EmbeddedBundle(bool direct, const std::uint8_t *&data, std::size_t &size)
     return size != 0;
 }
 
+// direct-fr-prefetch (DTP5) は WinUSB 版だけの試験用の方式で、px4-cused には組み込まない。
+bool EmbeddedPrefetchBundle(const std::uint8_t *&data, std::size_t &size)
+{
+    data = nullptr;
+    size = 0;
+    return false;
+}
+
 namespace {
 constexpr std::uint32_t K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

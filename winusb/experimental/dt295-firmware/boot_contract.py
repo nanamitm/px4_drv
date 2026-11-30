@@ -18,14 +18,15 @@ def validate_boot(snapshot):
         raise ValueError('DT295 boot hook preimage mismatch')
 
 
-def inspect_build(build):
+def inspect_build(build, features=()):
+    # features は build.py の追加機能。段から読む版 ('staged') は DTP5 のバンドルだけが受け付ける。
     build = Path(build)
     manifest = json.loads((build/'manifest.json').read_text(encoding='utf-8'))
     direct = 'direct_pump.c' in manifest.get('sources', {})
     # 主CPU版は0x000e1060から、resident.ldの上限0x000e2000まで。
     entry, capacity = ('0x000e1060', 0xfa0) if direct else ('0x000e1100', 0x700)
     if manifest.get('stage') != 'diagnostic-bootstrap-unverified' or manifest.get('deployable') is not False \
-            or manifest.get('features') != [] or manifest.get('entry') != entry:
+            or manifest.get('features') != list(features) or manifest.get('entry') != entry:
         raise ValueError('expected the unverified diagnostic build manifest')
     result = {}
     for key, name, address, limit in [('binary','resident.bin',entry,capacity),

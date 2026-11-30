@@ -130,8 +130,8 @@ PAF1 の診断と同時には読み込まないため、配置は PAF1 と別に
 
 1. 補助コアのコード、ビルド、命令モデルの試験 (済み。下の「段階 1 の実装」)
 2. 主CPUのポンプの段の読み出しと、`test_direct_pump.c` の試験 (済み。下の「段階 2 の実装」)
-3. `experimental` の診断で、起動、受信、停止、復元を実機で確かめる (試験 1)
-4. DriverHost_PX4 の `source_firmware.cpp` に、設定で選べる形で組み込む (既定は今までどおり)
+3. `experimental` の診断で、起動、受信、停止、復元を実機で確かめる (試験 1)。下の「段階 3 の組み込み計画」で、段階 4 の DriverHost の別ビルドで確かめる形へ変えました
+4. DriverHost_PX4 の `source_firmware.cpp` に、設定で選べる形で組み込む (既定は今までどおり)。模擬の機器の試験まで済み (下の「段階 3 の実装」)。実機は未確認
 5. 試験 2〜6
 
 ## 段階 1 の実装
@@ -176,3 +176,304 @@ DriverHost_PX4 の direct-fr は主CPUで I²C、選局、リング、ポンプ�
 - **取り込みの停止** (`Capture(false)` と `Restore` の `StopRing` の前): `RUN` を 0 にし、`ACK` が 0 になるのを待つ。応答がなければコアを保持する
 - **終了** (`Restore`): コアを保持し、補助コアの RAM、ベクター、リセットとクロックの語を前像へ戻して照合する。照合が合わなければ、既存と同じく USB の電源の入れ直しを求める
 - **試験**: 模擬 USB の試験 (`runtime`、`transport`) に補助コアの番地の模型を加え、起動、世代の受け渡し、停止、復元、起動の失敗からの戻りを確かめる。実機では、EDCB に影響しない別の DriverHost のビルドで `channel_switch_stress` と長時間の受信を行う
+
+## 段階 3 の実装
+
+上の計画を DriverHost_PX4 へ組み込みました。設定の `FirmwareBackend=direct-fr-prefetch` だけが補助コアを使い、既定の `direct-fr` と `source-fr` の手順、要求、バンドルは変わりません。
+実機での起動、短時間の受信、送出の速さの確認は下の「段階 3 の実機確認」にあります。旧 DTP2 の停止の条件 (試験 2) と長時間の受信は未確認です。
+
+### バンドル (DTP5)
+
+`build_direct_bundle.py --aux` が、`build.py --direct-usb --staged` の常駐コア (2,364 バイト)、アダプター、フック、`build_aux_prefetch.py` のイメージ (240 バイト) を 4 区分の DTP5 にまとめます。
+DTP3 と DTP4 の区分は 3 つのままで、段から読む常駐コアは `boot_contract.inspect_build` の機能の照合で DTP5 にだけ入ります。`--staged` の組み立てを `--aux` なしで渡すと断られます。
+
+```sh
+python3 build.py --direct-usb --staged --out build/direct-staged
+python3 build_aux_prefetch.py --out build/aux-prefetch
+python3 build_direct_bundle.py build/direct-staged ../../pkg/DriverHost_PX4/firmware/dt295-direct-prefetch.bin \
+  --aux build/aux-prefetch --provenance ../../pkg/DriverHost_PX4/firmware/dt295-direct-prefetch.json
+```
+
+記録の JSON は、常駐コアの記録 (`direct`) に加えて補助コアの記録 (`aux`) を持ちます。`tools/check_dt295_source_firmware.py` は、DTP3、DTP4 と同じくバンドル、記録、各ソースのハッシュの一致を確かめ、DTP5 では補助コアのソース、入口、段とメールボックスの番地、リングの番地と長さも照合します。
+EXE へはリソース `IDR_DT295_PREFETCH_FIRMWARE` (106) で組み込みます。px4-cused には組み込まないため、Linux の `platform::EmbeddedPrefetchBundle` は常に失敗を返します。
+DTP5 を加えた後に組み直した DTP3 と DTP4 は、収録済みのバンドルとバイト単位で一致しました。
+
+### DriverHost の手順
+
+`SourceFirmware(direct, prefetch)` の `prefetch` が真のとき、`source_firmware.cpp` は次の順で補助コアを扱います。
+
+| 時点 | 手順 |
+|---|---|
+| `Start` の PIF1 の導入の後 | リセットとクロックの語 (`0x01700000`、`0x01700004`) が `000200ff 0d8f7ff3`、ベクター (`0x017ffffc`) が 0 であることを確かめる。違えば何も書かずに段を使わない。RAM 16 KiB を保存し、イメージを `0x017a1000` に書いて読み戻し、メールボックスの `0x017a3c00`〜`0x017a3d7f` を 0 にして読み戻し、ベクターを `0x000a1000` にする。PAF1 の診断と同じ 5 語の順でコアを放し、`SIG` が `0x50415031` になることと `ALIVE` の進みを、それぞれ 1 秒の期限で待つ |
+| `Capture(true)` の取り込みの開始の前 | 読み出し位置の初期化の後に `TAIL` を 0、`RUN` を新しい世代にし、`ACK` が同じ世代になるのを 1 秒の期限で待ち、`HEAD` が 0 であることを確かめる |
+| `Service` | 段を使う間だけ、要求の word 9 に 1 を加える。段を使わない間の要求は今までと同じバイト列 |
+| `Capture(false)` | `StopRing` の前に `RUN` を 0 にし、`ACK` が 0 になるのを 1 秒の期限で待つ |
+| `Restore` | リングを取り戻した後、`StopRing` より前に、コアを保持して RAM、ベクター、リセットとクロックの語を前像へ書き戻して照合する |
+
+起動、世代の受け渡し、停止のどれかで補助コアが応答しないときは、理由をログに残してコアを保持し、そのセッションの残りはリングから直接読みます。
+保持では、`0x01700004` と `0x01700000` に `0xffffffff` を書き、`0x01700000` の bit 17 と `0x01700004` の bit 7 が立つことと、`ALIVE` が進まないことを確かめます。確かめられない場合は、補助コアがリングの読み出し位置を書き続ける恐れがあるため、その操作を失敗として返します。
+`Restore` は補助コアの復元が失敗しても取り込み、I²C、ブート領域の復元を続け、最後に失敗を返します。既存と同じく、ログに USB の電源の入れ直しが必要と記録されます。
+
+受信の途中の `SERVICE` で段の状態の異常 (ポンプの誤り 3) が返った場合は、今までの応答の異常と同じく `SERVICE` の失敗になり、直接の読み出しへは切り替えません。
+カーソルと読み出し位置の所有権を受信の途中で移す手順は、補助コアの停止の確認と DMA の位置の扱いを実機で確かめてから決める事項として、段階 3 では見送りました。
+
+補助コアが書くのは段、自分のメールボックスの語、取り込みの読み出し位置だけで (段階 1 の命令モデルの試験)、ホストも `0x00F1010C` へは書きません。
+
+### 自動試験
+
+`tests/dt295_prefetch_test.cpp` は、`SourceFirmware` をそのまま、BC の制御転送とメモリー窓の先のチップの番地を真似る模擬の機器で動かし、`tools/run_dt295_tests.py` が x86 と x64 で収録済みの DTP5 と DTP3 を渡して実行します。
+模擬の補助コアはメールボックスの契約だけを真似ます。命令列は段階 1 の命令モデルで確かめているためです。ブート ROM の内容は持たないため、模擬の `platform::Sha256` はブート領域の大きさのときだけ既知の値を返します。
+
+- 起動でイメージと署名が置かれ、取り込みの開始の前に読み出し位置の初期化、`TAIL`、`RUN`、取り込みの開始の順で書かれること。`SERVICE` の word 9 が 1 であること
+- 停止で `RUN` の 0 が取り込みの停止より前にあること。選局のやり直しで世代が 2 になること
+- 受信中の終了で、リングの取り戻し、コアの保持、リセットとクロックの語の書き戻し、取り込みの停止の順になり、補助コアの RAM、ベクター、語とブート領域が前像と一致すること。`0x00F1010C` へ書かないこと
+- `direct-fr` (DTP3) は補助コアの番地に書かず、word 9 が 0 のままであること
+- 補助コアの語が電源投入直後の値でない場合、署名が現れない場合、世代に応答しない場合、停止に応答しない場合に、ログを残して直接の読み出しで続け、終了で前像へ戻ること
+- 保持しても周回が止まらない場合に、終了が失敗として報告されること
+
+取り込みの開始の前の受け渡しを抜く、停止の順を逆にする、word 9 を送らない、語の書き戻しを抜く、応答がないときの保持を抜く、電源投入直後の値の照合を抜く、の 6 種類の誤りを `source_firmware.cpp` に入れると、どれも失敗として検出されました。
+模擬の機器は取り込みの DMA、補助コアの写す速さ、バスの競合、USB の期限切れを再現しないため、これらは実機の試験 1〜6 で確かめる事項です。
+
+## 段階 3 の実機確認
+
+2026年11月29日に、Rev.01 の実機で、IPC 名を分けた試験用の DriverHost と BonDriver (`RtlSdrIsolatedTest=true`、x64) を PIX-DT295 だけの INI で動かし、`channel_switch_stress` で受信しました。
+`direct-fr` と `direct-fr-prefetch` を交互に起動し、地デジは 13ch と 15ch、衛星は CS の ND06 と ND02 を受信しています。
+
+### 動作
+
+- `direct-fr-prefetch` のすべての起動で、補助コアが起動し (`auxiliary core prefetch running`)、段から読む受信になりました。起動、世代の受け渡し、停止の失敗による切り替えは起きていません
+- 両方式とも、すべての受信で同期、TEI、CC の異常は 0 件でした (1 回 10〜25 秒、合わせて約 1,000 万パケット)
+- 終了のたびに復元の照合が一致し、USB を抜き差しせずに 2 つの方式を繰り返し起動できました。補助コアの RAM、ベクター、リセットとクロックの語が、毎回電源投入直後の値へ戻っていることになります
+- 初期化は約 4.0 秒から約 5.3 秒に、終了は約 3.3 秒から約 5.3 秒に延びました。補助コアの RAM 16 KiB の保存、書き戻し、照合の分です
+
+### 送出の速さ
+
+受信の終わりのログに、1 回で 1024 ブロック以上送った SERVICE の 1 ブロックあたりの時間 (`busy_us_per_block`) を加えて比べました。
+通常の受信では、どちらの方式も生成量に追いつき、1 回で送る量は数百ブロックまでのため、この値は得られません。生成に追いついている間の送出は、生成の間隔で決まるためです (CS で 1 ブロックあたり約 105 µs)。
+そこで、調査用の版で 200 回ごとに SERVICE を 300 ミリ秒止めてリングに約 1.4 MB の滞留を作り、CS ND06 を 25 秒受信しました。この調査用の止め方はリポジトリに含めていません。
+
+| 方式 | 1024 ブロック以上の SERVICE | ブロック数 | 1 ブロックあたり |
+|---|---|---|---|
+| `direct-fr` | 24 回 | 49,013 | 55.6 µs |
+| `direct-fr-prefetch` | 21 回 | 42,003 | 42.9 µs |
+
+滞留を送る速さは、先読みで約 23% 速くなりました。smpn2/pix-dt295 の記載 (512 バイトが約 54 µs から約 38 µs) と同じ傾向です。
+滞留ありの受信でも、両方式とも同期、TEI、CC の異常は 0 件でした。
+
+### 速くないように見えた理由
+
+最初の比較では、未送信量の最大値 (地デジで約 451 KB → 約 607 KB、CS で約 590 KB → 約 800 KB) と SERVICE 1 回の最大時間 (約 112 ms → 約 153 ms) が、先読みで大きくなりました。
+どちらも、ポンプが待ちの回数の上限 (256,000 回) で戻る SERVICE の値でした。ストリームの最初の SERVICE と、停止の直前の SERVICE がこれに当たり、2 ブロックだけ送って戻ります。
+段から読む間は待ちの 1 回ごとに補助コアのメールボックスの `HEAD` を読むため、同じ回数の待ちに約 1.37 倍の時間がかかります。開始時に待ちが約 40 ミリ秒延びる間に CS で約 190 KB が溜まり、最大値の差と一致します。
+受信を続ける間の送出の速さを表す値ではなく、リング (6 MiB) に対しても小さいため、段階 3 では待ちの上限を変えていません。
+
+### 60 分の受信 (試験 2)
+
+旧 DTP2 が 26.8 分で止まった条件で、`direct-fr-prefetch` で CS ND06 を 60 分受信しました。
+受信ツールが 250 ミリ秒ごとに信号レベルを求め、試験用の DriverHost は環境変数で 1 秒の間隔の制限を外して、求めるたびに復調器から C/N を読みました。旧 DTP2 の試験と同じく、実際の読み出しが 250 ミリ秒ごとになる条件です。この制限の外し方はリポジトリに含めていません。
+受信ツールは、この試験の後に `tests/dt295_long_rx.cpp` として整えて収録しました。検査と報告の処理は試験で使った版と同じです。
+
+| 項目 | 結果 |
+|---|---|
+| 受信時間 | 60.0 分、停止なし (TS が 10 秒途切れたら停止として記録する設定) |
+| パケット数 | 93,656,064 (`direct-fr` の 60 分試験と同じ数) |
+| 同期、TEI、CC の異常 | 0 件 (受信ツールと DriverHost の受信段の両方) |
+| 信号レベルの取得 | 14,400 回、16.48〜16.66 dB、1 回の最大 87.1 ms |
+| SERVICE | 382,683 回、平均の間隔 9.4 ms、1 回の最大 155 ms |
+| 未送信量の最大 | 741,192 バイト (リングの 3/4 を超えた回数は 0) |
+| 終了時の復元 | 照合が一致 |
+
+60 分の間、補助コアの段からの読み出しは止まらず、旧 DTP2 の停止の条件には当たりませんでした。補助コアが `0x00F1010C` と I²C に触れないことで停止を避けられるという推定と合う結果ですが、各条件 1 回の試験で、旧 DTP2 の停止の仕組みを確かめたものではありません。
+
+### 未確認の事項
+
+段階 3 の実機確認の時点で未確認だった、試験 2 の 2 回目、数時間の受信、試験 3 (CS と地デジ)、BS の受信、受信中の USB 抜去、x86 のビルドでの受信は、下の「残りの試験の結果」で確かめました。
+その結果から、次の事項が残っています。
+
+- 数時間の受信で、両方式とも CC の不連続が 1〜2 件出る原因 (下の「CC の不連続」)
+
+## 残りの試験の手順
+
+上の未確認の事項を、別の Windows の検証環境で確かめるための手順です。
+検証環境は、Windows x64、Visual Studio 2022 以降 (MSVC v143 の x86 と x64)、WinUSB のドライバーを入れた PIX-DT295 と、地デジと BS/CS のアンテナを持つ PC を想定しています。
+録画ソフトなどの DriverHost_PX4 が PIX-DT295 を開いていると、試験用のホストは機器を開けません (`CreateFileW() failed`)。そのホストを持つソフトの予約を確かめ、そのソフトの側で閉じてから試験します。
+
+### 試験用のビルド
+
+IPC 名を分けた試験用の DriverHost と BonDriver を組みます。動作中の録画ソフトの DriverHost と通信名が重ならないためです。
+
+```powershell
+msbuild winusb\px4_winusb.sln /t:DriverHost_PX4`;BonDriver_PX4 /p:Configuration=Release-static /p:Platform=x64 /p:RtlSdrIsolatedTest=true
+msbuild winusb\tests\dt295_long_rx.vcxproj /p:Configuration=Release-static /p:Platform=x64
+msbuild winusb\tests\channel_switch_stress.vcxproj /p:Configuration=Release-static /p:Platform=x64
+```
+
+`card_stream_stress` はプロジェクトを持たないため、x64 の開発者コマンドプロンプトで `winusb` から組みます。
+
+```cmd
+cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /I include tests\card_stream_stress.cpp winscard.lib
+```
+
+試験 3 の `WinSCard.dll` も、試験用の DriverHost と同じ IPC 名で組みます。WinSCard_PX4 のプロジェクトは `RtlSdrIsolatedTest` を持たず、そのまま組むと通常の通信名で録画ソフトの DriverHost へ接続しようとするためです。
+`PX4_ISOLATED_TEST_HOST` は環境変数 `CL` で渡し、出力先を通常の版と分けます。
+
+```powershell
+$env:CL = '/DPX4_ISOLATED_TEST_HOST'
+msbuild winusb\src\WinSCard_PX4\WinSCard_PX4.vcxproj /t:Rebuild /p:Configuration=Release-static /p:Platform=x64 /p:SolutionDir="$PWD\winusb\" /p:OutDir="$PWD\winusb\build\x64\winscard-isolated\" /p:IntDir="$PWD\winusb\build\x64\winscard-isolated\obj\"
+Remove-Item Env:CL
+```
+
+できた DLL に試験用の通信名の接尾辞 `_RTLSDR_TEST` が含まれていることを確かめてから、試験のフォルダーへ置きます。
+
+試験用の DriverHost と BonDriver は `winusb\build\x64\rtlsdr-test` にできます。
+試験のフォルダーへ、`DriverHost_PX4.exe`、`BonDriver_PX4.dll` を `BonDriver_DT295.dll` へ名前を変えたもの、`winusb\pkg\BonDriver_PX4` の `BonDriver_DT295.ini`、`BonDriver_PX4-T.ChSet.txt`、`BonDriver_PX4-S.ChSet.txt`、試験ツールを置きます。
+`DriverHost_PX4.ini` は PIX-DT295 だけを定義し、`FirmwareBackend` で方式を選びます。方式ごとにフォルダーを分けると、ログを比べやすくなります。
+
+```ini
+[DriverHost_PX4]
+PipeTimeout=5000
+DebugLog=true
+DebugLogPath="DriverHost_PX4.log"
+
+[DeviceDefinition0]
+Name="PIXELA PIX-DT295"
+GUID="{f9357bc3-6798-4a22-93c3-047a87f831aa}"
+Type="PIXDT295"
+DeviceInterfaceGUID="{f5b71c91-0634-4a6b-902f-fd5756f591d3}"
+
+[DeviceDefinition0.Config]
+FirmwareBackend=direct-fr-prefetch
+StallTraceDir=stall
+
+[DeviceDefinition0.Receiver0]
+Name="PIXELA PIX-DT295 ISDB-T/S Receiver"
+GUID="{3a1bb81a-9644-4f62-8d8e-f15811f7f599}"
+System="ISDB-T,ISDB-S"
+Index=0
+```
+
+BonDriver のチャンネル空間は、0 が地デジ (チャンネル 0 が 13ch)、1 が BS (チャンネル 0 が BS01/TS0)、2 が 110度CS (チャンネル 0 が ND02、2 が ND06) です。
+
+### 各試験
+
+| 試験 | コマンド (試験のフォルダーで実行) | 主に見る値 |
+|---|---|---|
+| 試験 2 の 2 回目 | `dt295_long_rx.exe <フォルダー>\BonDriver_DT295.dll 2 2 60 250` (C/N の間隔の制限を外したビルド、下記) | `stalled=0`、異常 0 件、`signal_call_max_ms` |
+| 数時間の受信 | `dt295_long_rx.exe <フォルダー>\BonDriver_DT295.dll 2 2 240 1000`、地デジは `0 0 240 1000` | 異常数、`TS ring` の `high` |
+| 試験 3 | `card_stream_stress.exe <フォルダー>\BonDriver_DT295.dll 2 2 20 60 - <リーダー名の一部>` | APDU の成功と失敗、並行区間の異常数、`peak_pending` と `high` |
+| BS と選局の繰り返し | `channel_switch_stress.exe <フォルダー>\BonDriver_DT295.dll 1 0 1 10 15000` | 各周期の異常数、空受信 |
+| 受信中の USB 抜去 | `dt295_long_rx.exe` で受信中にケーブルを抜く | ホストが止まらずに終わること、次の接続での起動 |
+
+- 試験 2 は旧 DTP2 の停止と同じく、C/N の実際の読み出しを 250 ミリ秒ごとにします。DriverHost は C/N の読み出しを 1 秒に 1 回へ制限しているため、試験用のビルドだけ `dt295/device.cpp` の `CnMinInterval` を `std::chrono::milliseconds(0)` にして組み、変更はコミットしません
+- 試験 3 の内蔵カードは、試験のフォルダーに置いた `WinSCard.dll` (WinSCard_PX4、[README](../../src/WinSCard_PX4/README.md)) で使います。`direct-fr` での結果 (CS ND06 の基準 20 秒、並行 60 秒で、未送信量の最大は約 5.85 MB、リングの 3/4 を超えた SERVICE が 28 回) は [pix-dt295.md](../../docs/pix-dt295.md) と [pix-dt295-card.md](../../docs/pix-dt295-card.md) にあります。先読みで送出が速くなる効果は、この試験の未送信量に最も表れると見込んでいます
+- 比べる試験は、`direct-fr` と `direct-fr-prefetch` で同じ条件を 1 回ずつ行います
+
+### 記録する値
+
+試験ツールの出力に加えて、`DriverHost_PX4.log` の次の行を残します。
+
+- `auxiliary core prefetch running`、または起動、世代、停止の失敗の行 (`auxiliary core start failed`、`did not accept generation`、`did not release the TS ring`、`hold unverified`)
+- `reader end` (受信段の異常数)、`service calls`、`service blocks` (1 ブロックあたりの時間)、`TS ring` (未送信量の最大と 3/4 を超えた回数)
+- `restoration verified` (終了時の復元)。代わりに `restore; USB power cycle required` が出た場合は、USB を抜き差ししてから次の試験を行います
+
+試験の後は、試験用のホストが自分で終了したこと (`DriverHost_PX4.exe` が試験のフォルダーから動いていないこと) と、録画ソフトのプロセスが試験の前と変わっていないことを確かめます。
+
+## 残りの試験の結果
+
+2026年11月29日から30日に、上の手順の検証環境で、Rev.01 の実機に地デジと BS/CS のアンテナをつなぎ、内蔵カードリーダーにカードを挿して試験しました。
+ビルドは、下の「x86 での受信」を除いて x64 の Release-static で、`direct-fr` と `direct-fr-prefetch` は同じ DriverHost の実行ファイルを `FirmwareBackend` だけ変えて使っています。
+試験 2 の 2 回目だけは、手順のとおり `CnMinInterval` を 0 にした別のビルドです。
+
+### 一覧
+
+| 試験 | 条件 | `direct-fr` | `direct-fr-prefetch` |
+|---|---|---|---|
+| BS と選局の繰り返し | BS01/TS0 と BS01/TS1、10 周期、各 15 秒 | 1,730,560 パケット、異常 0、空受信 0 | 同左 |
+| 試験 3 | CS ND06、基準 20 秒、並行 60 秒、各方式 3 回 | APDU 699〜701 回成功、失敗 0、並行区間の異常 0 | APDU 各 700 回成功、失敗 0、並行区間の異常 0 |
+| 試験 3 | 地デジ 13ch、基準 20 秒、並行 60 秒、各方式 2 回 | APDU 693 回と 700 回成功、失敗 0、並行区間の異常 0 | APDU 702 回と 697 回成功、失敗 0、並行区間の異常 0 |
+| 試験 2 の 2 回目 | CS ND06、60 分、C/N を 250 ミリ秒ごと | (行っていません) | 93,656,064 パケット、異常 0、停止なし |
+| 数時間の受信 | CS ND06、240 分、信号レベルを 1 秒ごと | 374,626,304 パケット、CC の不連続 2 件、停止なし | 374,626,304 パケット、CC の不連続 2 件、停止なし |
+| 数時間の受信 | 地デジ 13ch、240 分、信号レベルを 1 秒ごと | 286,835,712 パケット、CC の不連続 2 件、停止なし | 286,835,712 パケット、CC の不連続 1 件、停止なし |
+| 受信中の USB 抜去 | 地デジ 13ch | (行っていません) | ホストは止まらずに終了し、挿し直した後の受信は異常 0 |
+
+すべての受信で、同期の異常と TEI は 0 件でした (USB 抜去の瞬間を除く)。
+`direct-fr-prefetch` のすべての起動で `auxiliary core prefetch running` が記録され、起動、世代、停止の失敗の行は出ていません (USB 抜去の後を除く)。
+USB 抜去の試験を除くすべての終了で、復元の照合が一致し、試験用のホストは自分で終了しました。
+
+### SERVICE と未送信量
+
+DriverHost の受信の終わりのログの値です。「3/4 超」はリングの 3/4 を超えた SERVICE の回数です。
+
+| 試験 | 方式 | SERVICE 1 回の最大 | 未送信量の最大 | 3/4 超 |
+|---|---|---|---|---|
+| BS と選局の繰り返し (最後の受信) | `direct-fr` | 107.7 ms | 237,975 バイト | 0 |
+| | `direct-fr-prefetch` | 3.2 ms | 1,133 バイト | 0 |
+| 試験 3 (CS、3 回) | `direct-fr` | 107.5〜108.2 ms | 536,052〜538,342 バイト | 0 |
+| | `direct-fr-prefetch` | 147.7〜148.1 ms | 737,732〜738,350 バイト | 0 |
+| 試験 3 (地デジ、2 回) | `direct-fr` | 107.5〜107.6 ms | 408,856〜409,404 バイト | 0 |
+| | `direct-fr-prefetch` | 147.7〜148.4 ms | 562,619〜563,740 バイト | 0 |
+| 試験 2 の 2 回目 | `direct-fr-prefetch` | 16.2 ms | 1,340 バイト | 0 |
+| CS の 240 分 | `direct-fr` | 274.8 ms | 3,156,641 バイト | 0 |
+| | `direct-fr-prefetch` | 23.9 ms | 1,337 バイト | 0 |
+| 地デジの 240 分 | `direct-fr` | 15.6 ms | 524 バイト | 0 |
+| | `direct-fr-prefetch` | 22.0 ms | 1,358 バイト | 0 |
+
+- CS の 240 分では、`direct-fr` の未送信量が一度 1 MiB を超え、停止の調査用の記録 (`StallTraceDir`) が作られました。受信開始から約 3 時間 39 分の時点です。1 回で 1024 ブロック以上送った SERVICE は 33 回で、1 ブロックあたり 96.2 µs でした。`direct-fr-prefetch` では、未送信量は 240 分を通して約 1.3 KB 以下でした
+- 試験 3 では、`direct-fr-prefetch` の未送信量と SERVICE の最大時間が `direct-fr` より大きくなりました。CS と地デジの繰り返しで値はほぼ一定で、ばらつきではありません。SERVICE の最大時間の比は約 1.37 倍で、「速くないように見えた理由」の、待ちの回数の上限で戻る SERVICE (ストリームの開始と停止の直前) の値と一致します。どの SERVICE が最大値になったかを 1 回ずつ記録して確かめたものではありません
+- この最大値は毎回必ず出るものではありません。x86 のビルドの CS での試験 3 では、SERVICE の最大は 2.1 ms、未送信量の最大は 1,336 バイトでした (下の「x86 での受信」)
+- 試験 3 の `direct-fr` の値 (未送信量の最大 536,052 バイト、3/4 超 0 回) は、[pix-dt295.md](../../docs/pix-dt295.md) の記録 (約 5.85 MB、28 回) より大幅に小さい値です。記録との条件の違いは調べていません
+- SERVICE の回数は、地デジの 240 分で `direct-fr` が 36,950,666 回、`direct-fr-prefetch` が 35,892,064 回で、段階 3 の実機確認の短い受信で見た約 2.3 倍の差は出ていません
+
+### カード通信と C/N の読み出し
+
+- 試験 3 の APDU の成功数は、CS で `direct-fr` が 699〜701 回、`direct-fr-prefetch` が各 700 回、地デジで 693 回と 700 回、702 回と 697 回でした。CS と地デジのどちらでも、先読みによる APDU の成功数の減少は見られませんでした
+- 信号レベルの取得 1 回の最大時間は、CS の 240 分で `direct-fr` が 152.6 ms、`direct-fr-prefetch` が 2.2 ms、地デジの 240 分で 4.0 ms と 1.9 ms でした。CS の `direct-fr` の値は、同じ制御ロックを使う長い SERVICE を待った分と考えられます
+- 試験 2 の 2 回目では、C/N を 14,400 回読み、取得 1 回の最大時間は 6.1 ms でした。1 回目 (最大 87.1 ms) と合わせ、`direct-fr-prefetch` は旧 DTP2 が止まった条件で 60 分ずつ 2 回、停止なしで受信しました
+
+### CC の不連続
+
+数時間の受信の 4 回すべてで、CC の不連続が出ました。
+
+| 受信 | 方式 | 受信ツール | DriverHost の受信段 (`cc_jump`) | 位置 (受信開始からの時間) |
+|---|---|---|---|---|
+| CS の 240 分 | `direct-fr` | 2 件 | 1 件 | PID 0x0601 と 0x1201、どちらも約 57 分 |
+| | `direct-fr-prefetch` | 2 件 | 1 件 | PID 0x0604 が約 70 分、PID 0x1201 が約 100 分 |
+| 地デジの 240 分 | `direct-fr` | 2 件 | 2 件 | PID 0x0150、約 87 分と約 117 分 |
+| | `direct-fr-prefetch` | 1 件 | 1 件 | PID 0x0150、約 155 分 |
+
+- 先読みのない `direct-fr` でも同じ程度に出ているため、補助コアの先読みで新たに生じたものではないと判断しました
+- 不連続が出た分の 1 分あたりのパケット数は、ほかの分と同じでした。同じ時刻に未送信量は増えておらず、リングの溢れや受信の停止とは結び付いていません。CS の `direct-fr` で未送信量が 1 MiB を超えた時刻とも、約 2 時間 40 分離れています
+- 地デジでは、両方式とも PID 0x0150 にだけ出ています
+- CS で受信ツールと DriverHost の受信段の件数が合わない理由と、不連続が放送側で生じたものか機器側の TS の経路で生じたものかは、まだ区別できていません
+
+### 地デジの受信が始まらなかった試験
+
+最初の連続試験では、月曜日の 4 時 20 分に地デジ 13ch を選局し、復調器がロックしませんでした (`no lock`、選局の結果 -121)。
+同じ日の 6 時に同じ条件で選局すると、ロックして 240 分受信できました。
+放送の休止の時間帯だった可能性がありますが、確かめていません。夜間に地デジの長時間の試験を組む場合は、選局の失敗だけを間隔を空けて再試行すると、試験の順番を崩さずに済みます。
+
+### 受信中の USB 抜去
+
+`direct-fr-prefetch` で地デジ 13ch を受信中に、PIX-DT295 の USB ケーブルを抜きました。
+
+- 抜くまでの約 1.4 分は、同期、TEI、CC の異常が 0 件でした。DriverHost の受信段は、抜いた瞬間の TEI を 3 件数えています
+- DriverHost は制御転送の失敗 (`errno=-5`) で受信を終え、補助コアについて `did not release the TS ring ... holding the core`、復元について `restore; USB power cycle required` (`result=-19`) を記録しました。どちらも機器がない状態での失敗です
+- 受信ツールは TS が 10 秒届かないことを検出して終わり、試験用のホストは抜いてから約 24 秒後に自分で終了しました
+- 挿し直した後に同じフォルダーから起動すると、補助コアが起動し、約 1 秒でロックして、2 分間 (2,390,016 パケット) を異常なく受信しました。終了時の復元の照合も一致しています
+
+### x86 での受信
+
+上の手順の DriverHost、BonDriver、試験ツールを `/p:Platform=x86` (試験ツールのプロジェクトは `Win32`) で組み、`WinSCard.dll` も同じ方法で x86 として組みました。
+`card_stream_stress` は x86 の開発者コマンドプロンプトで組んでいます。すべての実行ファイルと DLL が 32 ビット (PE のマシン種別 `0x014C`) であることを確かめてから、`direct-fr-prefetch` の試験のフォルダーで試験しました。
+
+| 試験 | 結果 | SERVICE 1 回の最大 | 未送信量の最大 |
+|---|---|---|---|
+| BS と選局の繰り返し (10 周期) | 1,730,560 パケット、異常 0、選局の失敗 0、空受信 0 | 1.1 ms (最後の受信) | 1,142 バイト (最後の受信) |
+| 試験 3 (CS ND06) | APDU 699 回成功、失敗 0、並行区間の異常 0 | 2.1 ms | 1,336 バイト |
+| 試験 3 (地デジ 13ch) | APDU 698 回成功、失敗 0、並行区間の異常 0 | 147.7 ms | 566,030 バイト |
+| CS ND06 の 10 分 | 15,608,832 パケット、異常 0、停止なし、信号レベルの取得 1 回の最大 1.6 ms | 4.0 ms | 1,343 バイト |
+
+- 32 ビットの DriverHost でも、すべての起動で補助コアが起動し、起動、世代、停止の失敗の行は出ていません。すべての終了で復元の照合が一致し、試験用のホストは自分で終了しました
+- 32 ビットの BonDriver と WinSCard_PX4 は、試験用の IPC 名で試験用のホストに接続できました
+- BS と選局の繰り返しの途中の受信では、未送信量の最大が 327,959 バイトになった受信が 1 回ありました。3/4 を超えた SERVICE は 0 回です
+- 数時間の受信は x64 だけで行い、x86 では 10 分にとどめました
