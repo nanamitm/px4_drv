@@ -456,17 +456,34 @@ void SourceFirmware::StopEndpoint()
     endpoint_saved_ = false;
 }
 
+bool SourceFirmware::PowerOnState()
+{
+    if (Read(0x82008, 2) != Bytes(2))
+        return false;
+    boot_ = Read(Boot, BootSize);
+    return Digest(boot_) == BootDigest && Read(0xf10014, 2) == Bytes(2) && Read(0xf10018, 2) == Bytes(2) &&
+        Read(0xf10118, 2) == Bytes{0x90,0} && Read(0xf1011c, 2) == Bytes{0x47,0x9f} &&
+        Read(0xf001f0, 4) == Bytes(4);
+}
+
+int SourceFirmware::CheckPowerOnState(dt295_io io)
+{
+    io_ = io;
+    try {
+        return PowerOnState() ? 0 : -EPROTO;
+    } catch (int error) {
+        return error;
+    } catch (const std::bad_alloc &) {
+        return -ENOMEM;
+    }
+}
+
 int SourceFirmware::Start(dt295_io io)
 {
     io_ = io;
     const char *stage = "boot validation";
     try {
-        if (Read(0x82008, 2) != Bytes(2))
-            throw -EPROTO;
-        boot_ = Read(Boot, BootSize);
-        if (Digest(boot_) != BootDigest || Read(0xf10014, 2) != Bytes(2) || Read(0xf10018, 2) != Bytes(2) ||
-            Read(0xf10118, 2) != Bytes{0x90,0} || Read(0xf1011c, 2) != Bytes{0x47,0x9f} ||
-            Read(0xf001f0, 4) != Bytes(4))
+        if (!PowerOnState())
             throw -EPROTO;
         Save(Stage, 64); // BCブロック書込みの作業領域は最後に復元する。
         Save(0xf10014, 2);

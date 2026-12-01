@@ -56,6 +56,8 @@ public:
     virtual bool UsbTransfersPending() const { return false; }
 
     bool Removed() const { return !available_; }
+    // 機器を電源投入直後の状態へ戻せず、接続したポートの電源の入れ直しを求めている (usb_port.hpp)。
+    bool PortPowerCycleRequested() const { return port_power_cycle_; }
     // 受信とカードのどちらのデバイスファイルも開かれていない。
     bool Idle();
     bool HasVideo() const { return video_.Started(); }
@@ -70,6 +72,8 @@ public:
     std::uint8_t Address() const { return address_; }
     // 開くときにカーネルのドライバー (PX-BCUD の em28xx) を interface 0 から外した。閉じるときに戻す。
     bool kernel_driver_detached = false;
+    // 所有者がこの機器のポートの電源を入れ直した (所有者のスレッドだけが使う)。
+    bool port_power_cycled = false;
 
 protected:
     // 機種ごとの確認。card_id_ を設定できない機種ではカードのデバイスファイルを作らない。
@@ -78,6 +82,9 @@ protected:
     virtual void OnRemove() = 0;
     // デーモンの終了の手順で、受信を止めてから呼ぶ。
     virtual void OnShutdown() = 0;
+    // ポートの電源の入れ直しを所有者へ求める。Init の中では通知せず、Init の失敗として所有者が扱う。
+    // それ以外では changed を呼び、所有者は自分のスレッドで PortPowerCycleRequested() を調べる。
+    void RequestPortPowerCycle(bool notify);
 
     libusb_device_handle *const handle_;
     const std::uint8_t bus_, address_;
@@ -90,5 +97,7 @@ protected:
 
 private:
     unsigned video_index_ = 0;
+    std::function<void()> changed_;
+    std::atomic_bool port_power_cycle_{false};
 };
 }

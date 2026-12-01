@@ -68,6 +68,21 @@ int Dt295Device::InitModel()
 {
     if (const int rc = source_.LoadEmbedded())
         return rc;
+    // 前回のデーモンが復元を終えずに終わった機器や、ほかのソフトが動かした機器は、初期化の照合 (Start の
+    // boot validation) を通らず、挿し直すまで使えない。デバイスファイルを作る前に読み出しだけで確かめ、
+    // 所有者 (main.cpp) にポートの電源を入れ直させる。
+    {
+        auto command = channel_.Lock();
+        transport_.Begin(120000);
+        const int rc = source_.CheckPowerOnState(transport_.Callbacks());
+        transport_.ReportTiming("power-on check");
+        if (rc == -EPROTO) {
+            msg_warn("%s: device is not in its power-on state\n", label_.c_str());
+            RequestPortPowerCycle(false);
+        }
+        if (rc)
+            return rc;
+    }
     if (!CardReaderId(handle_, card_id_))
         msg_warn("%s: serial number unavailable; card reader disabled\n", label_.c_str());
     return 0;
@@ -134,6 +149,8 @@ void Dt295Device::RestoreLocked()
     if (rc) {
         transport_.Block();
         msg_err("%s: restore failed result=%d\n", label_.c_str(), rc);
+        // 復元できなかった機器は電源投入直後の状態へ戻らないため、挿し直す代わりにポートの電源を入れ直させる。
+        RequestPortPowerCycle(true);
     }
     initialized_ = false;
 }
@@ -377,6 +394,8 @@ int Dt295Device::StopTransfers(bool &fatal)
             restore_failed_ = fatal = true;
             if (!s.error)
                 s.error = -EIO;
+            // ポートを切断すると、カーネルが残りの転送を NO_DEVICE で完了させる。
+            RequestPortPowerCycle(true);
         }
     }
     s.transfers.clear();
