@@ -147,7 +147,7 @@ GV-MVP/XZ3 は、最初の選局で機器の RAM へ中継プログラムを入�
 - 閉じるときの復元に失敗した機器と、Bulk IN の回収が終わらない機器も、同じくポートの電源を入れ直します。開いていた利用者には、抜き差しと同じく `-EIO` (カードは `-ENODEV`) が返ります。
 - 入れ直した後もまだ使えない機器のポートは、もう一度は入れ直さず、ログに `still not usable after a port power cycle; reconnect USB` を残します。同じポートの機器が初期化の照合を通れば、次からまた入れ直します。
 - `/sys` を書き込めない環境 (コンテナの中など) や、ポートの `disable` を持たないカーネルでは入れ直せず、ログに `port power cycle failed` と `reconnect USB to use the device` を残します。この場合は USB を挿し直してください。
-- ポートの電源を入れ直す手順は、PIX-DT295 の実機ではまだ確かめていません (設計文書の「機器の着脱とデーモンの寿命」)。
+- ポートの電源を入れ直す手順は、PIX-DT295 の実機で、デーモンを強制終了した後に照合を通る状態へ戻ることを Raspberry Pi 4 の内蔵ハブで確かめています。復元に失敗した後と、ほかのハブでは確かめていません (設計文書の「機器の着脱とデーモンの寿命」)。
 - 環境変数 `PX4_CUSED_DT295_BACKEND=direct-fr-prefetch` で、補助コアが TS のリングを先に写す試験用の方式を選べます。既定は `direct-fr` で、知らない値を指定すると PIX-DT295 を初期化せず、ログに `unsupported PX4_CUSED_DT295_BACKEND` を残します。どちらの方式を使ったかは、ログの `initializing backend=` と、受信の終わりの `staged=` (1 なら補助コアの段から読んだ) で確かめられます。補助コアが起動しない場合は、そのセッションを `direct-fr` と同じ読み出しで続けます。方式の内容と実機の結果は [aux-prefetch-design.md](../winusb/experimental/dt295-firmware/aux-prefetch-design.md) にあります。
 
   ```bash
