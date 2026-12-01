@@ -99,7 +99,7 @@ $(BUILD)/%.o: src/%.cpp src/*.hpp | $(BUILD)
 
 # 埋め込むファームウェアが変わったら作り直す
 $(BUILD)/firmware.o: src/firmware.S $(FIRMWARE)/dt295-direct-fr.bin $(FIRMWARE)/dt295-source-fr.bin \
-		$(FIRMWARE)/xz3-bootstrap.bin $(FIRMWARE)/xz3-runtime.bin $(FIRMWARE)/xz3-hook.bin | $(BUILD)
+		$(FIRMWARE)/dt295-direct-prefetch.bin $(FIRMWARE)/xz3-bootstrap.bin $(FIRMWARE)/xz3-runtime.bin $(FIRMWARE)/xz3-hook.bin | $(BUILD)
 	$(CC) -c -Wa,-I$(FIRMWARE) $< -o $@
 
 $(BUILD)/px4-cused: $(DAEMON_OBJS) $(SHARED_OBJS) $(TORNE_OBJS) $(XZ3_OBJS) $(PXBCUD_OBJS) $(SIANO_OBJS) $(RTLSDR_OBJS) 		$(LIBRTLSDR_OBJS) $(PLATFORM_OBJS) $(UPSTREAM_OBJS)

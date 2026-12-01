@@ -7,6 +7,7 @@
 // firmware.S が実行ファイルへ埋め込むバンドル。内容は Windows 版の EXE のリソースと同じファイル。
 extern "C" const std::uint8_t px4_dt295_direct_fr[], px4_dt295_direct_fr_end[];
 extern "C" const std::uint8_t px4_dt295_source_fr[], px4_dt295_source_fr_end[];
+extern "C" const std::uint8_t px4_dt295_direct_prefetch[], px4_dt295_direct_prefetch_end[];
 
 namespace px4::dt295::platform {
 bool EmbeddedBundle(bool direct, const std::uint8_t *&data, std::size_t &size)
@@ -16,12 +17,12 @@ bool EmbeddedBundle(bool direct, const std::uint8_t *&data, std::size_t &size)
     return size != 0;
 }
 
-// direct-fr-prefetch (DTP5) は WinUSB 版だけの試験用の方式で、px4-cused には組み込まない。
+// direct-fr-prefetch (DTP5)。試験用の方式で、PX4_CUSED_DT295_BACKEND で選んだときだけ使う (dt295_device.cpp)。
 bool EmbeddedPrefetchBundle(const std::uint8_t *&data, std::size_t &size)
 {
-    data = nullptr;
-    size = 0;
-    return false;
+    data = px4_dt295_direct_prefetch;
+    size = static_cast<std::size_t>(px4_dt295_direct_prefetch_end - data);
+    return size != 0;
 }
 
 namespace {

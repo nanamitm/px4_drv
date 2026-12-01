@@ -47,6 +47,15 @@ int main()
         px4::dt295::SourceFirmware source(direct);
         CHECK(source.LoadEmbedded() == 0);
     }
+    // PX4_CUSED_DT295_BACKEND=direct-fr-prefetch で使う DTP5 も、補助コアのイメージを含めて同じ検証を通る。
+    {
+        const std::uint8_t *data = nullptr;
+        std::size_t size = 0;
+        CHECK(px4::dt295::platform::EmbeddedPrefetchBundle(data, size) && data && size >= 16);
+        px4::dt295::SourceFirmware source(true, true);
+        CHECK(source.LoadEmbedded() == 0);
+        CHECK(std::string(source.Backend()) == "direct-fr-prefetch");
+    }
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

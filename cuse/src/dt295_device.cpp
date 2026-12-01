@@ -6,12 +6,34 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <string>
 
 namespace px4::cuse {
 namespace {
 // Bulk IN の読み出し。WinUSB 版の direct-fr と同じ 8 KiB × 64 本。
 constexpr std::size_t BulkCount = 64, BulkSize = 8192;
+
+// 方式の選択。既定は direct-fr。direct-fr-prefetch は補助コアの先読みを使う試験用の方式で
+// (winusb/experimental/dt295-firmware/aux-prefetch-design.md)、WinUSB 版の FirmwareBackend と同じ名前を使う。
+// 知らない値は、意図しない方式で動かさないよう、機器の初期化を断る (Dt295Device::InitModel)。
+constexpr int BackendInvalid = -1, BackendDirect = 0, BackendPrefetch = 1;
+const char *BackendText()
+{
+    const char *text = std::getenv("PX4_CUSED_DT295_BACKEND");
+    return text ? text : "";
+}
+
+int SelectBackend()
+{
+    const std::string text = BackendText();
+    if (text.empty() || text == "direct-fr")
+        return BackendDirect;
+    if (text == "direct-fr-prefetch")
+        return BackendPrefetch;
+    return BackendInvalid;
+}
 
 std::uint64_t Micros(Device::Clock::duration d)
 {
@@ -48,7 +70,8 @@ bool CardReaderId(libusb_device_handle *handle, std::string &id)
 
 Dt295Device::Dt295Device(libusb_device_handle *handle, std::uint8_t bus, std::uint8_t address,
                          std::function<void()> changed)
-    : Device(handle, bus, address, "PIX-DT295", "dt295video", std::move(changed)), transport_(handle, removal_),
+    : Device(handle, bus, address, "PIX-DT295", "dt295video", std::move(changed)), backend_(SelectBackend()),
+      source_(true, backend_ == BackendPrefetch), transport_(handle, removal_),
       channel_(source_, transport_, available_, [this](unsigned ms) { return removal_.Wait(ms); })
 {
 }
@@ -66,6 +89,11 @@ bool Dt295Device::UsbTransfersPending() const
 
 int Dt295Device::InitModel()
 {
+    if (backend_ == BackendInvalid) {
+        msg_err("%s: unsupported PX4_CUSED_DT295_BACKEND=%s; use direct-fr or direct-fr-prefetch\n", label_.c_str(),
+                BackendText());
+        return -EINVAL;
+    }
     if (const int rc = source_.LoadEmbedded())
         return rc;
     // 前回のデーモンが復元を終えずに終わった機器や、ほかのソフトが動かした機器は、初期化の照合 (Start の
@@ -125,7 +153,7 @@ int Dt295Device::EnsureInitialized()
     if (initialized_)
         return 0;
     auto command = channel_.Lock();
-    msg_info("%s: initializing backend=direct-fr\n", label_.c_str());
+    msg_info("%s: initializing backend=%s\n", label_.c_str(), source_.Backend());
     transport_.Begin(120000);
     const int rc = source_.Start(transport_.Callbacks());
     transport_.ReportTiming("initialize");
@@ -301,10 +329,13 @@ int Dt295Device::StartStream(bool &fatal)
         return error;
     }
     int rc;
+    bool staged = false;
     {
         auto command = channel_.Lock();
         transport_.Begin(20000);
         rc = source_.Capture(true);
+        // 補助コアの起動や応答に失敗したセッションは、リングから直接読む。どちらで受信したかをログに残す。
+        staged = source_.Staged();
     }
     if (rc) {
         StopTransfers(fatal);
@@ -322,7 +353,7 @@ int Dt295Device::StartStream(bool &fatal)
         return rc;
     }
     try {
-        s.service = std::thread([this] {
+        s.service = std::thread([this, staged] {
             auto &s = stream_;
             dt295::ControlChannel::ServiceStats stats;
             std::time_t max_at = 0;
@@ -347,11 +378,11 @@ int Dt295Device::StartStream(bool &fatal)
             std::tm local{};
             if (max_at && localtime_r(&max_at, &local))
                 std::strftime(at, sizeof(at), "%H:%M:%S", &local);
-            msg_info("%s: service calls=%llu mean_gap_us=%llu max_gap_us=%llu max_call_us=%llu max_call_at=%s\n",
+            msg_info("%s: service calls=%llu mean_gap_us=%llu max_gap_us=%llu max_call_us=%llu max_call_at=%s staged=%d\n",
                      label_.c_str(), static_cast<unsigned long long>(stats.calls),
                      static_cast<unsigned long long>(stats.calls ? stats.total_gap_us / stats.calls : 0),
                      static_cast<unsigned long long>(stats.max_gap_us), static_cast<unsigned long long>(stats.max_call_us),
-                     at);
+                     at, staged ? 1 : 0);
         });
     } catch (...) {
         StopTransfers(fatal);
