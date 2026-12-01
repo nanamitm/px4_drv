@@ -20,6 +20,14 @@ px4_dt295_source_fr:
 	.incbin "dt295-source-fr.bin"
 px4_dt295_source_fr_end:
 
+	/* direct-fr に補助コアの先読みを加えた DTP5。PX4_CUSED_DT295_BACKEND=direct-fr-prefetch のときだけ使う。 */
+	.balign 16
+	.global px4_dt295_direct_prefetch
+	.global px4_dt295_direct_prefetch_end
+px4_dt295_direct_prefetch:
+	.incbin "dt295-direct-prefetch.bin"
+px4_dt295_direct_prefetch_end:
+
 	/* GV-MVP/XZ3 の中継プログラムは 4 バイト単位で RAM へ書くため、境界を揃える。 */
 	.balign 16
 	.global px4_xz3_bootstrap

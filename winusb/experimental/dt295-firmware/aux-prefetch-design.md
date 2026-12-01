@@ -195,7 +195,7 @@ python3 build_direct_bundle.py build/direct-staged ../../pkg/DriverHost_PX4/firm
 ```
 
 記録の JSON は、常駐コアの記録 (`direct`) に加えて補助コアの記録 (`aux`) を持ちます。`tools/check_dt295_source_firmware.py` は、DTP3、DTP4 と同じくバンドル、記録、各ソースのハッシュの一致を確かめ、DTP5 では補助コアのソース、入口、段とメールボックスの番地、リングの番地と長さも照合します。
-EXE へはリソース `IDR_DT295_PREFETCH_FIRMWARE` (106) で組み込みます。px4-cused には組み込まないため、Linux の `platform::EmbeddedPrefetchBundle` は常に失敗を返します。
+EXE へはリソース `IDR_DT295_PREFETCH_FIRMWARE` (106) で組み込みます。Linux の px4-cused では `cuse/src/firmware.S` で同じファイルを組み込みます (下の「Linux 版 (px4-cused) への組み込み」)。
 DTP5 を加えた後に組み直した DTP3 と DTP4 は、収録済みのバンドルとバイト単位で一致しました。
 
 ### DriverHost の手順
@@ -477,3 +477,34 @@ DriverHost の受信の終わりのログの値です。「3/4 超」はリン�
 - 32 ビットの BonDriver と WinSCard_PX4 は、試験用の IPC 名で試験用のホストに接続できました
 - BS と選局の繰り返しの途中の受信では、未送信量の最大が 327,959 バイトになった受信が 1 回ありました。3/4 を超えた SERVICE は 0 回です
 - 数時間の受信は x64 だけで行い、x86 では 10 分にとどめました
+
+## Linux 版 (px4-cused) への組み込み
+
+px4-cused は、WinUSB 版と同じ `source_firmware.cpp` で補助コアの起動、世代の受け渡し、停止、復元を行います。Linux 側で加えたのは次の 3 点です。
+
+- `cuse/src/firmware.S` で DTP5 (`dt295-direct-prefetch.bin`) を実行ファイルに組み込み、`platform_linux.cpp` の `EmbeddedPrefetchBundle` から返す
+- 方式は環境変数 `PX4_CUSED_DT295_BACKEND` で選ぶ。既定は `direct-fr` で、`direct-fr-prefetch` で先読みを使う。px4-cused には設定ファイルがなく、RTL-SDR などの機種別の指定と同じく systemd の drop-in で渡す。知らない値は、意図しない方式で動かさないよう、機器の初期化を断る
+- ログの `initializing backend=` に方式名を、SERVICE のログに `staged=` (補助コアの段から読んだか) を出す
+
+`cuse/tests/platform_test.cpp` は、組み込んだ DTP5 が `LoadEmbedded` の照合 (補助コアのイメージを含む) を通ることを確かめます。
+
+### Linux 版の実機確認
+
+2026年12月1日に、Raspberry Pi 4 (Raspberry Pi OS、カーネル 6.18) に PIX-DT295 Rev.01 をつなぎ、地デジと BS/CS のアンテナを接続して、手で起動した px4-cused で受信しました。
+
+| 方式 | 受信 | パケット | 異常 | SERVICE 1 回の最大 | 未送信量の最大 | SERVICE の回数 |
+|---|---|---|---|---|---|---|
+| `direct-fr-prefetch` | 地デジ 13ch、60 秒 | 1,194,071 | 0 | 1.16 ms | 1,342 バイト | 184,686 |
+| | BS01_0、30 秒 | 344,238 | 0 | 0.94 ms | 1,148 バイト | 121,125 |
+| | CS4、30 秒 | 779,895 | 0 | 1.81 ms | 1,325 バイト | 72,717 |
+| | 地デジ 13ch、30 秒 | 580,847 | 0 | 0.79 ms | 1,327 バイト | 92,789 |
+| `direct-fr` (抜き差しなしで続けて起動) | 地デジ 13ch、60 秒 | 1,179,648 | 0 | 2.19 ms | 526 バイト | 93,150 |
+| | CS4、30 秒 | 775,974 | 0 | 6.31 ms | 525 バイト | 14,694 |
+| `direct-fr-prefetch` (抜き差しなしで続けて起動) | 地デジ 13ch、30 秒 | 582,154 | 0 | 1.28 ms | 1,336 バイト | 107,874 |
+
+- 異常は、同期、TEI、CC、リングの溢れです (recpt1 の出力と px4-cused の受信段の両方)
+- `direct-fr-prefetch` のすべての受信で `auxiliary core prefetch running` が記録され、`staged=1` でした。終了のたびに復元の照合が一致し、USB を抜き差しせずに 2 つの方式を交互に起動できました
+- 初期化の制御転送は 1,252 回から 1,690 回に増えました。補助コアの RAM の保存と書き込みの分です
+- 未送信量の最大が先読みで約 1.3 KB になるのは、段 (補助コアの RAM) に写した分を含むためで、Windows 版の短い受信と同じ値です
+- `PX4_CUSED_DT295_BACKEND=bogus` では、`unsupported PX4_CUSED_DT295_BACKEND=bogus` を記録して機器の初期化を断り、デバイスファイルを作りませんでした
+- Pi の短い受信では、`direct-fr` でも未送信量は溜まっていません。受信側が詰まったときの効果 (Windows の CS の 240 分で 3.16 MB と 1.3 KB) を Linux で確かめる長時間の受信は、まだ行っていません

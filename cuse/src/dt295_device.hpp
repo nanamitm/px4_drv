@@ -50,7 +50,9 @@ private:
     int StopTransfers(bool &fatal);
     static void LIBUSB_CALL BulkDone(libusb_transfer *transfer);
 
-    dt295::SourceFirmware source_{true};
+    // 環境変数 PX4_CUSED_DT295_BACKEND で選んだ方式 (dt295_device.cpp の SelectBackend)。source_ より先に決める。
+    const int backend_;
+    dt295::SourceFirmware source_;
     UsbTransport transport_;
     dt295::ControlChannel channel_;
     // 受信のデバイスファイルの状態 (VideoNode の状態のロックの下で使う)
