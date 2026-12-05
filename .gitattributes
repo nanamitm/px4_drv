@@ -19,6 +19,8 @@ winusb/**/*.rc text eol=crlf
 
 # 固定版の上流ソースは出典の SHA-256 と一致する LF を維持する
 winusb/src/DriverHost_PX4/dt295/upstream/** text eol=lf
+# darkmodelib は上流Gitのバイト列（混在する改行形式を含む）をそのまま保持する。
+winusb/third_party/darkmodelib/** -text
 
 # ChSet は CP932 のバイト列を維持し、改行だけ CRLF に変換
 winusb/pkg/BonDriver_PX4/*.ChSet.txt text eol=crlf
