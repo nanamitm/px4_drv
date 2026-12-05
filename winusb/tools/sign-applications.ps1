@@ -10,7 +10,8 @@ $signing=Join-Path $PSScriptRoot '..\pkg\application-signing'
 . (Join-Path $signing 'Application-Signatures.ps1')
 $distribution=(Resolve-Path -LiteralPath $DistributionPath).Path
 $folders=@(Get-ChildItem -LiteralPath $distribution -Directory -Filter 'BonDriver_*')
-if(-not $folders.Count){throw 'Build the distribution before signing.'}
+$driverFolder=Get-Item -LiteralPath (Join-Path $distribution 'Driver')
+$folders += $driverFolder
 $private=@(Get-ChildItem -LiteralPath $distribution -Recurse -File | Where-Object {$_.Extension -in '.pfx','.pvk','.key' -or $_.Name -eq 'password.dpapi'})
 if($private.Count){throw 'Private signing material must stay outside distribution.'}
 if($UseDriverPublisher){

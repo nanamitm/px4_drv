@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <windows.h>
+#include "../common/version.h"
+101 ICON "icon.ico"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VER_FILE
+PRODUCTVERSION VER_PRODUCT
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "000004b0"
+  BEGIN
+   VALUE "FileDescription", "PX4 WinUSB Driver Setup"
+   VALUE "FileVersion", VER_FILE_STR
+   VALUE "InternalName", "DriverSetup_PX4"
+   VALUE "OriginalFilename", "DriverSetup_PX4.exe"
+   VALUE "ProductName", "px4_drv WinUSB Driver Setup"
+   VALUE "ProductVersion", VER_PRODUCT_STR
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0000, 1200
+ END
+END

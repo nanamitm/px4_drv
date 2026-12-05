@@ -22,6 +22,8 @@ foreach ($rust_target in @('i686-pc-windows-msvc','x86_64-pc-windows-msvc')) {
 
 & python (Join-Path $PSScriptRoot 'tools/run_dt295_tests.py')
 if ($LASTEXITCODE -ne 0) { throw 'PIX-DT295 offline tests failed.' }
+& python -m unittest discover -s (Join-Path $PSScriptRoot 'tests') -p driver_setup_package_test.py
+if ($LASTEXITCODE -ne 0) { throw 'Driver setup package tests failed.' }
 
 # カレントディレクトリに移動
 if ($MyInvocation.MyCommand.Path -ne $null) {
@@ -96,6 +98,10 @@ foreach ($build_platform in $build_platforms) {
     if ($LASTEXITCODE -ne 0) {
         throw "MSBuild failed. platform: $build_platform"
     }
+
+    # GUI実行ファイルの終了コードを、PowerShellの非同期起動や前のLASTEXITCODEから切り離す。
+    $setup_test = Start-Process -FilePath (Resolve-Path "build/$build_platform/Release-static/DriverSetup_PX4-$build_platform.exe") -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+    if ($setup_test.ExitCode -ne 0) { throw "Driver setup read-only tests failed ($build_platform): $($setup_test.ExitCode)" }
 
     # Linux 版と WinUSB 版が共有する TS 同期判定を実際の入力値で検証
     msbuild tests/ts_sync_condition_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=v143"
@@ -458,6 +464,13 @@ if ($LASTEXITCODE -ne 0) {
 
 # inf ファイルをコピー
 Copy-Item -Recurse pkg/inf/ dist/Driver
+foreach ($setup_arch in @('x86', 'x64')) {
+    Copy-Item "build/$setup_arch/Release-static/DriverSetup_PX4-$setup_arch.exe" dist/Driver/
+}
+Copy-Item docs/driver-setup.md dist/Driver/README.md
+# 静的リンクするdarkmodelibのライセンスと対応ソースを同梱する。
+New-Item -ItemType Directory -Path dist/Driver/third_party -Force | Out-Null
+Copy-Item -Recurse third_party/darkmodelib dist/Driver/third_party/
 
 # コピー後の最終配布物も再度検査
 & 'pkg/signing-tools/verify.ps1' -DriverPath 'dist/Driver'
@@ -524,6 +537,8 @@ if ($SigningPfxPath -or $UseDriverPublisher) {
 if ($RequireSignedApplications -or $SigningPfxPath -or $UseDriverPublisher) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/verify-applications.ps1
     if ($LASTEXITCODE -ne 0) { throw 'Application signature verification failed.' }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/driver_setup_signature_test.ps1
+    if ($LASTEXITCODE -ne 0) { throw 'Driver setup signature tests failed.' }
 }
 
 Write-Host '    '

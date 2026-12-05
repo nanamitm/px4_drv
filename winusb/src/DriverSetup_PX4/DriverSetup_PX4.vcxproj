@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32"><Configuration>Debug</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32"><Configuration>Release</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release-static|Win32"><Configuration>Release-static</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release-static|x64"><Configuration>Release-static</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{DD8BF0C1-C9C4-4BA0-BBA5-69BE034FF062}</ProjectGuid>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType><PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\build\$(PlatformTarget)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\..\build\DriverSetup_PX4\$(PlatformTarget)\$(Configuration)\</IntDir>
+    <TargetName>DriverSetup_PX4-$(PlatformTarget)</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><SDLCheck>true</SDLCheck>
+      <LanguageStandard>stdcpp17</LanguageStandard><ConformanceMode>true</ConformanceMode><RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir)..\..\third_party\darkmodelib\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX;_WIN32_WINNT=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem><AdditionalDependencies>comctl32.lib;setupapi.lib;newdev.lib;cfgmgr32.lib;crypt32.lib;advapi32.lib;bcrypt.lib;shell32.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
+    </Link>
+    <Manifest><AdditionalManifestFiles>DriverSetup_PX4.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles></Manifest>
+    <ResourceCompile><AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="main.cpp" /><ClCompile Include="backend.cpp" /><ClCompile Include="darkmode.cpp" /></ItemGroup>
+  <ItemGroup><ClInclude Include="backend.hpp" /><ClInclude Include="policy.hpp" /><ClInclude Include="darkmode.hpp" /></ItemGroup>
+  <ItemGroup><ResourceCompile Include="DriverSetup_PX4.rc" /><ResourceCompile Include="$(IntDir)package.rc" /></ItemGroup>
+  <ItemGroup><Image Include="icon.ico" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="darkmodelib.vcxproj"><Project>{66296C27-D947-4DE0-927C-D9E2F3D23D90}</Project></ProjectReference></ItemGroup>
+  <Target Name="GenerateDriverPackage" BeforeTargets="ClCompile;ResourceCompile">
+    <MakeDir Directories="$(IntDir)" />
+    <Exec EnvironmentVariables="PSModulePath=$(SystemRoot)\System32\WindowsPowerShell\v1.0\Modules" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\..\pkg\signing-tools\verify.ps1&quot; -DriverPath &quot;$(ProjectDir)..\..\pkg\inf&quot;" />
+    <Exec Command="python &quot;$(ProjectDir)..\..\tools\generate_driver_package.py&quot; --source &quot;$(ProjectDir)..\..\pkg\inf&quot; --output &quot;$(IntDir).&quot;" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

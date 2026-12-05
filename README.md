@@ -1,5 +1,7 @@
 # px4_drv - Unofficial Linux / Windows (WinUSB) driver for PLEX PX4/PX5/PX-MLT series / e-Better DTV series ISDB-T/S/C receivers
 
+Windowsのドライバー導入・復元・削除には、[Win32ドライバー管理GUI](winusb/docs/driver-setup.md)も利用できます。
+
 PLEX や e-Better から発売された各種 ISDB-T/S/C チューナー向けの chardev 版非公式 Linux ドライバ / Windows (WinUSB) ドライバです。  
 PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公式ドライバとは**別物**です。
 

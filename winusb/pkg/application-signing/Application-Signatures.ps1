@@ -22,6 +22,12 @@ function Get-Px4ApplicationRoot([string]$CertificatePath) {
     return [Security.Cryptography.X509Certificates.X509Certificate2]::new($CertificatePath)
 }
 function Get-Px4ApplicationFiles([string]$Directory) {
+    if ((Split-Path $Directory -Leaf) -eq 'Driver') {
+        $required=@('DriverSetup_PX4-x86.exe','DriverSetup_PX4-x64.exe')
+        $actual=@(Get-ChildItem -LiteralPath $Directory -File | Where-Object {$_.Extension -in '.exe','.dll'} | ForEach-Object {$_.Name})
+        if (@(Compare-Object $required $actual).Count) { throw 'Missing or unexpected driver setup executable.' }
+        return $required
+    }
     foreach($name in @('DriverHost_PX4.exe','WinSCard.dll')){
         if(-not (Test-Path -LiteralPath (Join-Path $Directory $name) -PathType Leaf)){throw "Missing required binary: $name"}
     }
