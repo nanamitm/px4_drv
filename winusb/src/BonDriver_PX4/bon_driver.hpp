@@ -78,7 +78,7 @@ private:
 		px4::StreamFrameReader frames_;
 	};
 
-	void ConnectReceiver(px4::CtrlCmdClient &ctrl_client, std::unique_ptr<px4::PipeClient> &data_pipe);
+	void ConnectReceiver(px4::CtrlCmdClient &ctrl_client, std::unique_ptr<px4::PipeClient> &data_pipe, bool retry_host_shutdown);
 	std::unique_ptr<std::uint8_t[]> MakeParameterSet(DWORD space, DWORD ch);
 	bool TuneLocked(const px4::command::ParameterSet &param_set, bool &removed);
 	bool ReconnectLocked() noexcept;

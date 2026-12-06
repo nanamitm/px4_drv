@@ -16,6 +16,9 @@ bool CtrlCmdClient::Open(const px4::command::ReceiverInfo &in, px4::SystemType s
 {
 	px4::command::CtrlOpenCmd open_cmd;
 
+	/* 方式が合わずコマンドを送らない場合に、前回のパイプの失敗を残さない */
+	last_call_pipe_failed_ = false;
+
 	if ((systems & in.systems) == px4::SystemType::UNSPECIFIED)
 		return false;
 
@@ -184,6 +187,8 @@ bool CtrlCmdClient::Call(T& cmd) noexcept
 {
 	/* パイプの失敗は応答の状態を持たないため、抜去の応答と区別できるよう FAILED として記録する */
 	last_status_ = px4::command::CtrlStatusCode::FAILED;
+	/* FAILED は DriverHost も返すため、パイプ自体の失敗は別に記録し、ホストの終了途中かを呼び出し元が判別できるようにする */
+	last_call_pipe_failed_ = true;
 
 	if (!pipe_)
 		return false;
@@ -191,6 +196,7 @@ bool CtrlCmdClient::Call(T& cmd) noexcept
 	if (!pipe_->Call(&cmd, sizeof(cmd)))
 		return false;
 
+	last_call_pipe_failed_ = false;
 	last_status_ = cmd.status;
 	return cmd.status == px4::command::CtrlStatusCode::SUCCEEDED;
 }

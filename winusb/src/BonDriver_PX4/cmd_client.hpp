@@ -23,12 +23,14 @@ public:
 	CtrlCmdClient(CtrlCmdClient &&) = delete;
 	CtrlCmdClient& operator=(CtrlCmdClient &&) = delete;
 
-	void SetPipe(px4::PipeClient *pipe) noexcept { pipe_.reset(pipe); }
-	void SetPipe(std::unique_ptr<px4::PipeClient> &pipe) noexcept { pipe_ = std::move(pipe); }
-	void ClearPipe() noexcept { pipe_.reset(); }
+	void SetPipe(px4::PipeClient *pipe) noexcept { pipe_.reset(pipe); last_call_pipe_failed_ = false; }
+	void SetPipe(std::unique_ptr<px4::PipeClient> &pipe) noexcept { pipe_ = std::move(pipe); last_call_pipe_failed_ = false; }
+	void ClearPipe() noexcept { pipe_.reset(); last_call_pipe_failed_ = false; }
 	std::unique_ptr<px4::PipeClient> TakePipe() noexcept { return std::move(pipe_); }
 	// 直前のコマンドが、抜去済みの機器の受信機で失敗したか
 	bool LastDeviceRemoved() const noexcept { return last_status_ == px4::command::CtrlStatusCode::DEVICE_REMOVED; }
+	// 直前のコマンドが、DriverHost の応答ではなくパイプの切断や送受信の失敗で失敗したか
+	bool LastCallFailedByPipe() const noexcept { return last_call_pipe_failed_; }
 
 	bool Open(const px4::command::ReceiverInfo &in, px4::SystemType systems, px4::command::ReceiverInfo *out) noexcept;
 	bool GetVersion(std::uint32_t &version) noexcept;
@@ -50,6 +52,7 @@ private:
 
 	std::unique_ptr<px4::PipeClient> pipe_;
 	px4::command::CtrlStatusCode last_status_ = px4::command::CtrlStatusCode::NONE;
+	bool last_call_pipe_failed_ = false;
 };
 
 } // namespace px4
