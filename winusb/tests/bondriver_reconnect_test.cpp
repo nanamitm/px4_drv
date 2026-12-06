@@ -222,6 +222,66 @@ int main() try
 	}
 	Require(startup != nullptr, "startup event");
 
+	/*
+	 * アイドル終了を確定したホストは受理した接続をすぐ切る。その間に届いたオープンが失敗せず、
+	 * 後続のホストが受付を始めるまで再試行して成功することを確かめる
+	 * 稼働イベントを立てておき、BonDriver が実在しない DriverHost を起動しに行かない状態で再試行だけを検証する
+	 */
+	HANDLE running;
+	{
+		px4::SecurityAttributes sa(EVENT_ALL_ACCESS);
+		running = CreateEventW(sa.Get(), TRUE, TRUE, px4::ipc::Running);
+	}
+	Require(running != nullptr, "running event");
+	Require(ctrl_server.BeginShutdownIfIdle() && stream_server.BeginShutdownIfIdle(),
+		"idle servers did not begin shutdown");
+	{
+		/* 受理停止中の接続は DriverHost の応答ではなくパイプの失敗として扱われる */
+		std::unique_ptr<px4::PipeClient> pipe(new px4::PipeClient());
+		px4::PipeClient::PipeClientConfig config{};
+		config.stream_read = false;
+		config.timeout = 2000;
+		Require(pipe->Connect(px4::ipc::Control, config, nullptr), "cannot reach the closing control server");
+		px4::CtrlCmdClient client;
+		client.SetPipe(pipe);
+		std::uint32_t version = 0;
+		Require(!client.GetVersion(version) && client.LastCallFailedByPipe(),
+			"the closing control server accepted a connection");
+		Require(ctrl_server.GetActiveConnectionCount() == 0, "the closing control server kept a connection");
+	}
+	{
+		constexpr auto handover_delay = std::chrono::milliseconds(500);
+		std::thread handover([&] {
+			std::this_thread::sleep_for(handover_delay);
+			stream_server.CancelShutdown();
+			ctrl_server.CancelShutdown();
+		});
+		px4::BonDriver bon;
+		bool opened = false;
+		auto elapsed = std::chrono::steady_clock::duration::zero();
+		if (bon.Init()) {
+			const auto started = std::chrono::steady_clock::now();
+			opened = bon.OpenTuner() != FALSE;
+			elapsed = std::chrono::steady_clock::now() - started;
+		}
+		handover.join();
+		Require(opened, "open during idle shutdown failed");
+		/* 受付再開より前に成功した場合は、終了途中のサーバーに当たっておらず検証にならない */
+		Require(elapsed >= handover_delay - std::chrono::milliseconds(50),
+			"open finished before the handover, so the shutdown window was not exercised");
+		Require(bon.SetChannel(0, 0) && ReadMarker(bon, 0xa1), "no TS after opening during idle shutdown");
+		bon.CloseTuner();
+		Require(!first.open, "close tuner left the receiver open after the idle-shutdown open");
+	}
+	/* 受付を戻した後は接続中の間アイドル終了を確定できない */
+	{
+		px4::BonDriver bon;
+		Require(bon.Init() && bon.OpenTuner(), "open after handover");
+		Require(!ctrl_server.BeginShutdownIfIdle(), "shutdown began while a tuner was open");
+		bon.CloseTuner();
+	}
+	CloseHandle(running);
+
 	{
 		px4::BonDriver bon;
 		Require(bon.Init(), "BonDriver init");
