@@ -84,40 +84,62 @@ catch (...) {
 
 bool CardClient::ConnectHost() noexcept try
 {
-	auto pipe = std::make_unique<PipeClient>();
 	PipeClient::PipeClientConfig config = {};
 	config.stream_read = false;
 	config.timeout = 1000;
 
-	/* DriverHost のカードサーバーと同じ名前を使い、実機試験用ビルドでも接続先を分離する */
-	if (!pipe->Connect(px4::ipc::Card, config, nullptr)) {
-		if (!StartDriverHost())
+	/*
+	 * アイドル終了を確定した DriverHost は、受理したパイプをすぐ切断する。この場合はパイプの接続が成功し
+	 * GET_VERSION で失敗するため、バージョン確認までを1回の試行として、切断なら起動と再接続へ進む。
+	 * バージョン不一致は DriverHost の応答であり、再試行しても変わらないため即座に失敗とする
+	 */
+	bool version_mismatch = false;
+	auto try_connect = [&]() -> bool {
+		auto pipe = std::make_unique<PipeClient>();
+		/* DriverHost のカードサーバーと同じ名前を使い、実機試験用ビルドでも接続先を分離する */
+		if (!pipe->Connect(px4::ipc::Card, config, nullptr))
 			return false;
 
-		/* 起動イベントより実際のカード用パイプを準備完了の判定に使う */
-		const auto deadline = std::chrono::steady_clock::now() +
-			std::chrono::seconds(10);
-		bool is_connected = false;
-		do {
-			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-			if (pipe->Connect(px4::ipc::Card, config, nullptr)) {
-				is_connected = true;
-				break;
-			}
-		} while (std::chrono::steady_clock::now() < deadline);
-		if (!is_connected)
+		pipe_ = std::move(pipe);
+		card_command::Command command = {};
+		command.code = card_command::Code::GET_VERSION;
+		if (!Call(command)) {
+			pipe_.reset();
 			return false;
-	}
+		}
+		if (command.version != card_command::VERSION) {
+			pipe_.reset();
+			version_mismatch = true;
+			return false;
+		}
+		return true;
+	};
 
-	pipe_ = std::move(pipe);
-	card_command::Command command = {};
-	command.code = card_command::Code::GET_VERSION;
-	if (!Call(command) || command.version != card_command::VERSION) {
-		pipe_.reset();
+	if (try_connect())
+		return true;
+	if (version_mismatch)
 		return false;
-	}
 
-	return true;
+	/* 多重起動は DriverHost のミューテックスへ任せ、終了途中の旧ホストがあれば新しいホストが解放を待って引き継ぐ */
+	if (!StartDriverHost())
+		return false;
+
+	/* 起動イベントより実際のカード用パイプとバージョン確認の成功を準備完了の判定に使う */
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::seconds(10);
+	while (true) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= deadline)
+			return false;
+		/* 個々の接続待ちも残りの期限へ収め、全体の期限を超えて待たない */
+		const auto remain_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count() + 1;
+		config.timeout = static_cast<std::uint32_t>((std::min<long long>)(1000, remain_ms));
+		if (try_connect())
+			return true;
+		if (version_mismatch)
+			return false;
+	}
 }
 catch (...) {
 	pipe_.reset();
