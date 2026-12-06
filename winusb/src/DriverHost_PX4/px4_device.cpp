@@ -1139,8 +1139,28 @@ int Px4Device::Px4Receiver::Init(bool sleep)
 		break;
 	}
 
-	if (!ret)
+	if (!ret) {
 		init_.store(true);
+	} else {
+		/*
+		 * init_ が false のままの受信機には Term() が何もしないため、途中まで初期化したチューナーと復調器をここで終了する
+		 * r850_term() と rt710_term() は初期化が完了していないチューナーには何もしない
+		 */
+		switch (system_) {
+		case px4::SystemType::ISDB_T:
+			r850_term(&r850_);
+			break;
+
+		case px4::SystemType::ISDB_S:
+			rt710_term(&rt710_);
+			break;
+
+		default:
+			break;
+		}
+
+		tc90522_term(&tc90522_);
+	}
 
 	return ret;
 }
