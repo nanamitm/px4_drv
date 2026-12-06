@@ -8,6 +8,7 @@ ServerBase::ServerBase(const std::wstring &pipe_name, px4::ReceiverManager &rece
 	: pipe_name_(pipe_name),
 	receiver_manager_(receiver_manager),
 	mtx_(),
+	closing_(false),
 	quit_event_(nullptr)
 {
 	pipe_config_ = { 0 };
@@ -24,6 +25,11 @@ bool ServerBase::Start() noexcept
 	if (th_) {
 		error_.assign(EINVAL, std::generic_category());
 		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		closing_ = false;
 	}
 
 	if (!quit_event_) {
@@ -114,6 +120,24 @@ bool ServerBase::Stop() noexcept
 	return true;
 }
 
+bool ServerBase::BeginShutdownIfIdle() noexcept
+{
+	std::lock_guard<std::mutex> lock(mtx_);
+
+	if (!conns_.empty())
+		return false;
+
+	closing_ = true;
+	return true;
+}
+
+void ServerBase::CancelShutdown() noexcept
+{
+	std::lock_guard<std::mutex> lock(mtx_);
+
+	closing_ = false;
+}
+
 std::size_t ServerBase::GetActiveConnectionCount() const noexcept
 {
 	std::lock_guard<std::mutex> lock(mtx_);
@@ -167,6 +191,13 @@ void ServerBase::Worker(HANDLE ready_event) noexcept
 			Connection *failed_connection = nullptr;
 			{
 				std::lock_guard<std::mutex> lock(mtx_);
+				/*
+				 * アイドル終了の確定後に届いた接続は一覧へ入れない。connection はロックの外で破棄され、
+				 * パイプの切断を受けたクライアントは後続のホストへ接続し直す
+				 */
+				if (closing_)
+					continue;
+
 				auto &stored_connection = conns_.emplace_back(std::move(connection));
 				if (!stored_connection->Start()) {
 					error_ = stored_connection->GetError();

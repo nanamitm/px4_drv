@@ -3,6 +3,8 @@
 #include "driver_host.hpp"
 #include "ipc_names.hpp"
 
+#include <chrono>
+
 #include <aclapi.h>
 
 #include "security_attributes.hpp"
@@ -12,6 +14,7 @@ namespace px4 {
 
 DriverHost::DriverHost()
 	: mutex_(nullptr),
+	running_event_(nullptr),
 	startup_event_(nullptr)
 {
 	const std::wstring config_path = px4::util::path::GetFileBase() + L".ini";
@@ -32,6 +35,12 @@ DriverHost::DriverHost()
 
 DriverHost::~DriverHost()
 {
+	/* 例外で Run() を抜けた場合も、後続のホストとクライアントが稼働中と誤認しないよう先に閉じる */
+	if (running_event_) {
+		ResetEvent(running_event_);
+		CloseHandle(running_event_);
+	}
+
 	card_server_.reset();
 	card_readers_.reset();
 	stream_server_.reset();
@@ -51,17 +60,62 @@ void DriverHost::Run()
 {
 	{
 		SecurityAttributes sa(MUTEX_ALL_ACCESS);
-		mutex_ = CreateMutexW(sa.Get(), TRUE, px4::ipc::Mutex);
+		mutex_ = CreateMutexW(sa.Get(), FALSE, px4::ipc::Mutex);
 	}
 
 	if (!mutex_)
 		throw DriverHostError("px4::DriverHost::Run: CreateMutexW() failed.");
 
-	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+	/*
+	 * アイドル終了の途中にある旧ホストは、機器を閉じ終えるまでミューテックスを保持する。
+	 * その間に起動された場合は多重起動として終了せず、解放を待って引き継ぐ。
+	 * 通常稼働中のホストがあれば従来どおり終了し、旧ホストが期限内に終わらなければ起動を見送る
+	 */
+	const auto mutex_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (true) {
+		const DWORD wait_result = WaitForSingleObject(mutex_, 50);
+		if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_ABANDONED)
+			break;
+
+		if (wait_result != WAIT_TIMEOUT) {
+			CloseHandle(mutex_);
+			mutex_ = nullptr;
+			throw DriverHostError("px4::DriverHost::Run: WaitForSingleObject() failed.");
+		}
+
+		/* 起動イベントはクライアントもハンドルを保持し得るため、ホストだけが開く稼働イベントで判定する */
+		HANDLE existing_event = OpenEventW(SYNCHRONIZE, FALSE, px4::ipc::Running);
+		if (existing_event) {
+			const DWORD event_state = WaitForSingleObject(existing_event, 0);
+			CloseHandle(existing_event);
+			if (event_state == WAIT_OBJECT_0) {
+				CloseHandle(mutex_);
+				mutex_ = nullptr;
+				return;
+			}
+		}
+
+		if (std::chrono::steady_clock::now() >= mutex_deadline) {
+			CloseHandle(mutex_);
+			mutex_ = nullptr;
+			return;
+		}
+	}
+
+	{
+		SecurityAttributes sa(EVENT_ALL_ACCESS);
+		running_event_ = CreateEventW(sa.Get(), TRUE, FALSE, px4::ipc::Running);
+	}
+
+	if (!running_event_) {
+		ReleaseMutex(mutex_);
 		CloseHandle(mutex_);
 		mutex_ = nullptr;
-		return;
+		throw DriverHostError("px4::DriverHost::Run: CreateEventW(\"DriverHost_PX4_RunningEvent\") failed.");
 	}
+
+	/* 旧ホストのイベントを誰かが開いたままなら既存のオブジェクトが返るため、稼働完了まで非シグナルにする */
+	ResetEvent(running_event_);
 
 	{
 		SecurityAttributes sa(EVENT_ALL_ACCESS);
@@ -69,9 +123,17 @@ void DriverHost::Run()
 	}
 
 	if (!startup_event_) {
+		ResetEvent(running_event_);
+		CloseHandle(running_event_);
+		running_event_ = nullptr;
+		ReleaseMutex(mutex_);
 		CloseHandle(mutex_);
+		mutex_ = nullptr;
 		throw DriverHostError("px4::DriverHost::Run: CreateEventW() failed.");
 	}
+
+	/* 待機中のクライアントが旧ホストの起動イベントを保持している場合も、パイプの準備前に接続させない */
+	ResetEvent(startup_event_);
 
 	device_manager_.reset(new px4::DeviceManager(dev_defs_, receiver_manager_));
 
@@ -87,13 +149,14 @@ void DriverHost::Run()
 	/* カード用パイプだけの障害で既存の TS 受信を停止させない */
 	card_server_->Start();
 
+	SetEvent(running_event_);
 	SetEvent(startup_event_);
 
 	{
 		NotifyIcon ni(L"ICON1", L"PX4 Device Driver");
 		int n = 0;
 
-		while (n < 3) {
+		while (true) {
 			Sleep(5000);
 			if (!ctrl_server_->GetActiveConnectionCount() &&
 				!stream_server_->GetActiveConnectionCount() &&
@@ -101,17 +164,49 @@ void DriverHost::Run()
 				n++;
 			else
 				n = 0;
+
+			if (n < 3)
+				continue;
+
+			/*
+			 * 接続数の確認から終了までの間に届いた接続を切らないよう、各サーバーのロック下で
+			 * 無接続の確認と新規接続の受理停止を同時に確定させる。1つでも接続があれば受理を戻して待機を続ける
+			 */
+			if (!ctrl_server_->BeginShutdownIfIdle()) {
+				n = 0;
+				continue;
+			}
+			if (!stream_server_->BeginShutdownIfIdle()) {
+				ctrl_server_->CancelShutdown();
+				n = 0;
+				continue;
+			}
+			if (!card_server_->BeginShutdownIfIdle()) {
+				stream_server_->CancelShutdown();
+				ctrl_server_->CancelShutdown();
+				n = 0;
+				continue;
+			}
+			break;
 		}
+
+		/*
+		 * 機器を閉じる前に稼働イベントと起動イベントを閉じる。終了処理の間に起動された後続のホストは
+		 * ミューテックスの解放を待って引き継ぎ、クライアントは旧ホストを稼働中と誤認せずに再試行する
+		 */
+		ResetEvent(running_event_);
+		CloseHandle(running_event_);
+		running_event_ = nullptr;
+
+		CloseHandle(startup_event_);
+		startup_event_ = nullptr;
+
+		card_server_.reset();
+		card_readers_.reset();
+		stream_server_.reset();
+		ctrl_server_.reset();
+		device_manager_.reset();
 	}
-
-	card_server_.reset();
-	card_readers_.reset();
-	stream_server_.reset();
-	ctrl_server_.reset();
-	device_manager_.reset();
-
-	CloseHandle(startup_event_);
-	startup_event_ = nullptr;
 
 	ReleaseMutex(mutex_);
 	CloseHandle(mutex_);

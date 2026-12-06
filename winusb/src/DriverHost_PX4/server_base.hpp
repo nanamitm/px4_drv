@@ -31,6 +31,12 @@ public:
 
 	bool Start() noexcept;
 	bool Stop() noexcept;
+	/*
+	 * 接続がなければ新しい接続の受理を止め、true を返す。接続数の確認と受理の停止を同じロックで行い、
+	 * アイドル判定の直後に届いた接続を終了処理で切らないようにする。CancelShutdown() で受理を再開する
+	 */
+	bool BeginShutdownIfIdle() noexcept;
+	void CancelShutdown() noexcept;
 
 	std::size_t GetActiveConnectionCount() const noexcept;
 
@@ -80,6 +86,7 @@ protected:
 	mutable std::mutex mtx_;
 	std::condition_variable cond_;
 	std::deque<std::unique_ptr<Connection>> conns_;
+	bool closing_;
 	HANDLE quit_event_;
 	std::unique_ptr<std::thread> th_;
 };
