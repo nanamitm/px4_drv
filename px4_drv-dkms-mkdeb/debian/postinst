@@ -8,7 +8,7 @@ set -e
 
 NAME=MODULE_NAME
 PACKAGE_NAME=$NAME-dkms
-DEB_NAME=$(echo $PACKAGE_NAME | sed 's,_,-,')
+DEB_NAME=$(echo "$PACKAGE_NAME" | sed 's,_,-,g')
 CVERSION=`dpkg-query -W -f='${Version}' $DEB_NAME | awk -F "-" '{print $1}' | cut -d\: -f2`
 ARCH=`dpkg-architecture -qDEB_BUILD_GNU_CPU`
 
@@ -29,7 +29,7 @@ dkms_configure () {
 
 case "$1" in
 	configure)
-		dkms_configure
+		dkms_configure "$@"
 	;;
 
 	abort-upgrade|abort-remove|abort-deconfigure)

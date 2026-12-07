@@ -13,7 +13,7 @@ jobs:
     container:
       image: ubuntu:20.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -33,7 +33,11 @@ jobs:
         shell: bash
 
       - name: Check install
-        run: dpkg -i $(ls -1 ../*.deb | head -n 1)
+        run: |
+          shopt -s nullglob
+          debs=(../*.deb)
+          (( ${#debs[@]} == 1 ))
+          dpkg -i "${debs[0]}"
         shell: bash
 
       - name: Check dkms install
