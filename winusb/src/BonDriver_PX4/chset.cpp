@@ -32,10 +32,10 @@ bool ChannelSet::Load(const std::wstring &path, px4::SystemType system) noexcept
 		if (!gcount)
 			continue;
 
-		if (line[gcount] == '\r') {
+		std::size_t line_len = std::strlen(line);
+		if (line_len > 0 && line[line_len - 1] == '\r') {
 			// CRLF
-			line[gcount] = '\0';
-			gcount--;
+			line[line_len - 1] = '\0';
 		}
 
 		if (line[0] == ';') {

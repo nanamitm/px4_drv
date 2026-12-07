@@ -67,6 +67,10 @@ bool IoQueue::Start()
 		free_buf_.push_back(std::move(buf));
 	}
 
+	min_epoch_.store(0);
+	stream_epoch_.store(0);
+	data_ignore_remain_ = 0;
+
 	free_lock.unlock();
 	free_cond_.notify_all();
 
@@ -246,6 +250,7 @@ bool IoQueue::ReadBuffer(void **buf, std::size_t &size, std::size_t &remain_coun
 
 bool IoQueue::HaveReadingBuffer()
 {
+	std::lock_guard<std::mutex> lock(mtx_);
 	return !!current_buf_;
 }
 

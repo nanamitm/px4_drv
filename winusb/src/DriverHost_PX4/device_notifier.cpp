@@ -11,15 +11,18 @@ DeviceNotifier::DeviceNotifier(DeviceNotifyHandler *handler)
 	notify_handle_(nullptr),
 	mtx_(),
 	cond_(),
+	done_(false),
 	ready_(false),
 	th_(&px4::DeviceNotifier::Worker, this)
 {
 	std::unique_lock<std::mutex> lock(mtx_);
 
-	cond_.wait(lock);
+	cond_.wait(lock, [this] { return done_; });
 
 	if (!ready_.load()) {
 		lock.unlock();
+		if (th_.joinable())
+			th_.join();
 		throw DeviceNotifierError("px4::DeviceNotifier::DeviceNotifier: failed.");
 	}
 }
@@ -51,7 +54,7 @@ LRESULT CALLBACK DeviceNotifier::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
 	switch (uMsg) {
 	case WM_CREATE:
 	{
-		DEV_BROADCAST_DEVICEINTERFACE_W dbdi;
+		DEV_BROADCAST_DEVICEINTERFACE_W dbdi = {};
 		HDEVNOTIFY notify_handle;
 
 		dbdi.dbcc_size = sizeof(dbdi);
@@ -137,19 +140,31 @@ void DeviceNotifier::Worker()
 	wc.hIconSm = nullptr;
 
 	if (!RegisterClassExW(&wc)) {
-		ready_.store(false);
+		{
+			std::lock_guard<std::mutex> lock(mtx_);
+			ready_.store(false);
+			done_ = true;
+		}
 		cond_.notify_all();
 		return;
 	}
 
 	hwnd_ = CreateWindowExW(0, class_name, nullptr, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, HWND_MESSAGE, nullptr, hinst_, this);
 	if (!hwnd_) {
-		ready_.store(false);
+		{
+			std::lock_guard<std::mutex> lock(mtx_);
+			ready_.store(false);
+			done_ = true;
+		}
 		cond_.notify_all();
 		return;
 	}
 
-	ready_.store(true);
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		ready_.store(true);
+		done_ = true;
+	}
 	cond_.notify_all();
 
 	while (GetMessage(&msg, nullptr, 0, 0) > 0) {

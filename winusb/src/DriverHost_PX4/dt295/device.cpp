@@ -546,10 +546,12 @@ void Device::SetAvailability(bool available){available_=available;if(!available 
 void Device::Term(){
     SetAvailability(false);
     if(registered_){receiver_manager_.Unregister(receiver_.get());registered_=false;}
+    // CloseCard() と相互デッドロックしないよう、card_mutex_ の外で受信機の終了を待つ。
+    if(receiver_){receiver_->WaitClosed();}
     // 実行中のカード操作がreceiver_を使い終わるまで待ってから破棄する。
     std::lock_guard<std::mutex> card(card_mutex_);
     card_open_=false;card_.Discard();
-    if(receiver_){receiver_->WaitClosed();receiver_.reset();}
+    receiver_.reset();
 }
 
 // カードの応答の状態とUARTの手順はLinux版と共有する (CardSession)。ここではDriverHostのカードAPIの

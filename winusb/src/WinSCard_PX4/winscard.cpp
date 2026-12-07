@@ -1064,11 +1064,16 @@ LONG WINAPI SCardDisconnect(SCARDHANDLE card_handle, DWORD disposition) try
 			decltype(&SCardDisconnect)>("SCardDisconnect");
 		if (!disconnect)
 			return SCARD_E_NO_SERVICE;
+		{
+			std::lock_guard<std::mutex> state_lock(state_mutex);
+			if (!cards.erase(card_handle))
+				return SCARD_E_INVALID_HANDLE;
+		}
 		std::lock_guard<std::mutex> lock(card->mutex);
 		LONG result = disconnect(card->native_handle, disposition);
-		if (result == SCARD_S_SUCCESS) {
+		if (result != SCARD_S_SUCCESS) {
 			std::lock_guard<std::mutex> state_lock(state_mutex);
-			cards.erase(card_handle);
+			cards.emplace(card_handle, card);
 		}
 		return result;
 	}
