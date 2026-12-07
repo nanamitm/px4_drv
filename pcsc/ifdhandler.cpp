@@ -18,6 +18,22 @@ namespace {
 
 constexpr unsigned char MAX_READERS = 16;
 
+const char *FormatStrerrorResult(char *result, const char *) noexcept
+{
+	return result;
+}
+
+const char *FormatStrerrorResult(int result, const char *buf) noexcept
+{
+	return result == 0 ? buf : "Unknown error";
+}
+
+const char *ErrorString(int errnum, char (&buf)[128]) noexcept
+{
+	buf[0] = '\0';
+	return FormatStrerrorResult(strerror_r(errnum, buf, sizeof(buf)), buf);
+}
+
 struct Reader {
 	std::mutex lock;
 	std::shared_ptr<px4::LinuxCardDevice> device = std::make_shared<px4::LinuxCardDevice>();
@@ -130,9 +146,11 @@ extern "C" RESPONSECODE IFDHCreateChannelByName(DWORD Lun, LPSTR DeviceName)
 		} while (retry_power_on || std::chrono::steady_clock::now() < deadline);
 		if (ret) {
 			/* 再試行の途中の失敗は記録せず、権限の不足のような原因を最後の1回だけ pcscd のログに残す */
-			if (!path.empty())
+			if (!path.empty()) {
+				char errbuf[128];
 				Log5(PCSC_LOG_ERROR, "%s(%s) failed: %s (errno=%d)",
-					failed_operation, path.c_str(), std::strerror(-ret), -ret);
+					failed_operation, path.c_str(), ErrorString(-ret, errbuf), -ret);
+			}
 			return MapError(ret);
 		}
 		std::lock_guard<std::mutex> lock(readers_lock);
@@ -227,8 +245,9 @@ extern "C" RESPONSECODE IFDHICCPresence(DWORD Lun)
 		 */
 		if (ret && MapError(ret) != IFD_NO_SUCH_DEVICE) {
 			/* 検出し直して成功したときも、接触不良や USB の不調を追えるよう失敗の時刻を pcscd のログに残す */
+			char errbuf[128];
 			Log3(PCSC_LOG_ERROR, "PX4_CARD_DETECT failed, retrying once: %s (errno=%d)",
-				std::strerror(-ret), -ret);
+				ErrorString(-ret, errbuf), -ret);
 			ret = CheckPresence(reader, present);
 		}
 		return ret ? MapError(ret) : present ? IFD_ICC_PRESENT : IFD_ICC_NOT_PRESENT;
