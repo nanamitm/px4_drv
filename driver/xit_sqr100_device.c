@@ -729,16 +729,22 @@ int xit_sqr100_device_init(struct xit_sqr100_device *xit, struct device *dev,
 	chrdev_group_config.chrdev_num = XITSQR100_CHRDEV_NUM;
 	chrdev_group_config.chrdev_config = &chrdev_config;
 
+	mutex_lock(&xit->lock);
+
 	ret = ptx_chrdev_context_add_group(chrdev_ctx, dev,
 					   &chrdev_group_config, &chrdev_group);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&xit->lock);
 		goto fail_device;
+	}
 
 	xit->chrdev_group = chrdev_group;
 	xit->chrdevx.chrdev = &chrdev_group->chrdev[0];
 	stream_ctx->chrdev = &chrdev_group->chrdev[0];
 
 	atomic_set(&xit->available, 1);
+
+	mutex_unlock(&xit->lock);
 
 	{
 		struct px4_card_backend card_backend = {

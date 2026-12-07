@@ -677,16 +677,22 @@ int isdbt2071_device_init(struct isdbt2071_device *isdbt2071, struct device *dev
 	chrdev_group_config.chrdev_num = 1;
 	chrdev_group_config.chrdev_config = &chrdev_config;
 
+	mutex_lock(&isdbt2071->lock);
+
 	ret = ptx_chrdev_context_add_group(chrdev_ctx, dev,
 					   &chrdev_group_config, &chrdev_group);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&isdbt2071->lock);
 		goto fail_chrdev;
+	}
 
 	isdbt2071->chrdev_group = chrdev_group;
 	isdbt2071->chrdev2071.chrdev = &chrdev_group->chrdev[0];
 	stream_ctx->chrdev = &chrdev_group->chrdev[0];
 
 	atomic_set(&isdbt2071->available, 1);
+
+	mutex_unlock(&isdbt2071->lock);
 
 	{
 		struct px4_card_backend card_backend = {

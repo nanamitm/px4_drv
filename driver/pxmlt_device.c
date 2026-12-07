@@ -386,10 +386,8 @@ static int pxmlt_chrdev_release(struct ptx_chrdev *chrdev)
 	if (!pxmlt->open_count && !pxmlt->card_powered)
 		pxmlt_backend_set_power(pxmlt, false);
 
-	if (kref_put(&pxmlt->kref, pxmlt_device_release))
-		return 0;
-
 	mutex_unlock(&pxmlt->lock);
+	kref_put(&pxmlt->kref, pxmlt_device_release);
 	return 0;
 }
 

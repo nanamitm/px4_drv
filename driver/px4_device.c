@@ -663,10 +663,8 @@ static int px4_chrdev_release(struct ptx_chrdev *chrdev)
 	if (px4->mldev)
 		px4_mldev_set_power(px4->mldev, px4, chrdev->id, false, NULL);
 
-	if (kref_put(&px4->kref, px4_device_release))
-		return 0;
-
 	mutex_unlock(&px4->lock);
+	kref_put(&px4->kref, px4_device_release);
 	return 0;
 }
 
