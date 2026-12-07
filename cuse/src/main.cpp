@@ -95,6 +95,18 @@ public:
         changed_.notify_one();
     }
 
+    // 処理されずに残った通知を捨て、通知が持つ libusb_device の参照を返す。
+    // 参照は libusb_exit() より前に返す必要があるため、libusb のイベントのスレッドを止めた後、
+    // libusb_exit() の前に呼ぶ (Manager 自体の破棄は libusb_exit() の後になる)。
+    void DiscardPending()
+    {
+        std::deque<std::function<void()>> pending;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending.swap(queue_);
+        }
+    }
+
     void Run()
     {
         for (;;) {
@@ -430,6 +442,8 @@ int main()
                 libusb_hotplug_deregister_callback(usb, registered);
             events_run = false;
             events.join();
+            // 登録済みの通知の LIBUSB_HOTPLUG_ENUMERATE で積まれた処理も参照を持つため、先に捨てる
+            manager.DiscardPending();
             libusb_exit(usb);
             return 1;
         }
@@ -449,6 +463,7 @@ int main()
         libusb_hotplug_deregister_callback(usb, hotplug);
     events_run = false;
     events.join();
+    manager.DiscardPending();
     // シグナル以外の理由で Run() を抜けた場合も、sigwait のスレッドを回収できるようにする。
     if (!signals_done)
         pthread_kill(signals.native_handle(), SIGTERM);
