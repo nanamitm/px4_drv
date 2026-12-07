@@ -39,6 +39,9 @@ public:
 
 	int Open() override
 	{
+		/* 機器の初期化に時間がかかるオープンを再現する */
+		if (open_delay_ms)
+			std::this_thread::sleep_for(std::chrono::milliseconds(open_delay_ms.load()));
 		opens++;
 		open = true;
 		return 0;
@@ -95,6 +98,7 @@ public:
 	}
 
 	std::atomic_uint opens{0};
+	std::atomic_uint open_delay_ms{0};
 	std::atomic_uint tunes{0};
 	std::atomic_uint32_t last_freq{0};
 	std::atomic_bool open{false};
@@ -279,6 +283,20 @@ int main() try
 		Require(bon.Init() && bon.OpenTuner(), "open after handover");
 		Require(!ctrl_server.BeginShutdownIfIdle(), "shutdown began while a tuner was open");
 		bon.CloseTuner();
+	}
+	/*
+	 * ホストの交代に当たらない初回のオープンには再試行の 10 秒の期限を課さない。
+	 * 受信機のオープンが 10 秒を超えても、データのパイプへ接続して受信を始められることを確かめる
+	 */
+	{
+		first.open_delay_ms = 10500;
+		px4::BonDriver bon;
+		const bool opened = bon.Init() && bon.OpenTuner();
+		first.open_delay_ms = 0;
+		Require(opened, "a slow first open hit the host-handover retry deadline");
+		Require(bon.SetChannel(0, 0) && ReadMarker(bon, 0xa1), "no TS after a slow first open");
+		bon.CloseTuner();
+		Require(!first.open, "close tuner left the receiver open after a slow first open");
 	}
 	CloseHandle(running);
 
