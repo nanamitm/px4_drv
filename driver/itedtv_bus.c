@@ -352,7 +352,7 @@ static void itedtv_usb_free_urb_buffers(struct itedtv_usb_context *ctx,
 
 		if (urb->transfer_buffer) {
 #ifdef __linux__
-			if (!no_dma) {
+			if (urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP) {
 				usb_free_coherent(dev,
 						  urb->transfer_buffer_length,
 						  urb->transfer_buffer,
@@ -400,7 +400,8 @@ static void itedtv_usb_clean_context(struct itedtv_usb_context *ctx, bool free_w
 
 	ctx->stream_handler = NULL;
 	ctx->ctx = NULL;
-	ctx->no_dma = false;
+	if (free_works)
+		ctx->no_dma = false;
 #ifdef ITEDTV_BUS_USE_WORKQUEUE
 	ctx->wq = NULL;
 #endif
@@ -476,6 +477,8 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus,
 			dev_err(bus->dev,
 				"itedtv_usb_start_streaming: usb_submit_urb() failed. (i: %u, ret: %d)\n",
 				i, ret);
+
+			atomic_xchg(&ctx->streaming, 0);
 
 			for (j = 0; j < i; j++)
 				usb_kill_urb(works[j].urb);

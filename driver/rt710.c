@@ -663,6 +663,8 @@ int rt710_get_rf_gain(struct rt710_tuner *t, u8 *gain)
 		} else {
 			*gain = 18;
 		}
+	} else {
+		*gain = g;
 	}
 
 	return 0;

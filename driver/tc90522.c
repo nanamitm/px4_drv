@@ -282,7 +282,8 @@ static int tc90522_i2c_master_request(void *i2c_priv,
 		goto exit;
 	}
 
-	master_req = (struct i2c_comm_request *)kmalloc(sizeof(*master_req) * master_req_num,
+	master_req = (struct i2c_comm_request *)kcalloc(master_req_num,
+							sizeof(*master_req),
 							GFP_KERNEL);
 	if (!master_req) {
 		ret = -ENOMEM;
@@ -348,7 +349,7 @@ static int tc90522_i2c_master_request(void *i2c_priv,
 	ret = i2c_comm_master_request(demod->i2c, master_req, master_req_num);
 
 exit_with_free:
-	for (i = 0; i < master_req_num; i++) {
+	for (i = 0; i < n; i++) {
 		if (master_req[i].req == I2C_WRITE_REQUEST &&
 		    master_req[i].data)
 			kfree(master_req[i].data);
