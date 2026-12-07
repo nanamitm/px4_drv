@@ -703,7 +703,8 @@ px4-drv-pcsc をインストールしていない場合は、この手順は不�
 	$ sudo make uninstall
 	$ cd ../
 
-`make uninstall` は、カーネルモジュールをアンロードしてから、インストール済みのすべてのカーネル向けのカーネルモジュールを削除します。
+`make uninstall` は、カーネルモジュールをアンロードしてから、インストール済みのすべてのカーネル向けのカーネルモジュールを削除します。  
+`make install INSTALL_DIR=<配置先>` のように配置先を指定してインストールした場合は、`make uninstall` にも同じ `INSTALL_DIR` を指定すると、指定した配置先のカーネルモジュールだけが削除対象になります。
 
 > [!TIP]  
 > `modprobe -r` や `make uninstall` が `Module px4_drv is in use` で失敗した場合は、チューナーかカードリーダーを使っているプロセスが残存しています。  
