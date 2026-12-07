@@ -211,12 +211,19 @@ void DeviceManager::Add(const std::wstring &path,
 
 void DeviceManager::Remove(const std::wstring &path)
 {
-	std::lock_guard<std::mutex> lock(mtx_);
+	std::shared_ptr<DeviceBase> removed;
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
 
-	if (!Exists(path)) return;
+		auto it = devices_.find(path);
+		if (it == devices_.end()) return;
 
-	devices_.at(path)->SetAvailability(false);
-	devices_.erase(path);
+		removed = std::move(it->second);
+		devices_.erase(it);
+		removed->SetAvailability(false);
+	}
+	receiver_manager_.MarkRemoved(path);
+	removed.reset();
 }
 
 bool DeviceManager::Exists(const std::wstring &path) const

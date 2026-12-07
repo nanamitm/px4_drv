@@ -65,6 +65,9 @@ bool CtrlServer::CtrlConnection::CheckCommandLength(const std::uint8_t *buf,
 	case px4::command::CtrlCmdCode::SET_CAPTURE:
 		return length >= sizeof(px4::command::CtrlCaptureCmd);
 
+	case px4::command::CtrlCmdCode::PURGE_STREAM:
+		return length >= sizeof(px4::command::CtrlPurgeStreamCmd);
+
 	case px4::command::CtrlCmdCode::GET_PARAMS:
 	case px4::command::CtrlCmdCode::SET_PARAMS:
 		return check_variable(sizeof(px4::command::CtrlParamsCmd),

@@ -20,7 +20,7 @@ namespace px4 {
 
 static inline int get_fd(HANDLE h)
 {
-	return static_cast<int>(reinterpret_cast<intptr_t>(h));
+	return static_cast<int>(reinterpret_cast<intptr_t>(h) - 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,8 @@ DeviceBase::DeviceBase(const std::wstring &path,
 		       const px4::DeviceDefinition &device_def,
 		       std::uintptr_t index,
 		       px4::ReceiverManager &receiver_manager)
-	: device_def_(device_def),
+	: device_path_(path),
+	  device_def_(device_def),
 	  receiver_manager_(receiver_manager)
 {
 	strncpy_s(dev_.driver_name, "px4_libusb", sizeof("px4_libusb"));
@@ -115,13 +116,18 @@ DeviceBase::DeviceBase(const std::wstring &path,
 			usb_dev_.handle, desc.iSerialNumber,
 			serial_buf, sizeof(serial_buf) - 1);
 		if (r > 0) {
+			int copy_len = r < 126 ? r : 126;
 			usb_dev_.serial = new USB_STRING_DESCRIPTOR();
 			memset(usb_dev_.serial->bString, 0,
 			       sizeof(usb_dev_.serial->bString));
-			for (int i = 0; i < r && i < 127; i++)
-				usb_dev_.serial->bString[i] =
-					static_cast<wchar_t>(serial_buf[i]);
-			usb_dev_.serial->bLength          = static_cast<uint8_t>(2 + r * 2);
+			usb_serial_number_.clear();
+			usb_serial_number_.reserve(static_cast<std::size_t>(copy_len));
+			for (int i = 0; i < copy_len; i++) {
+				wchar_t ch = static_cast<wchar_t>(serial_buf[i]);
+				usb_dev_.serial->bString[i] = ch;
+				usb_serial_number_.push_back(ch);
+			}
+			usb_dev_.serial->bLength          = static_cast<uint8_t>(2 + copy_len * 2);
 			usb_dev_.serial->bDescriptorType  = 3; /* USB_STRING_DESCRIPTOR_TYPE */
 		}
 	}

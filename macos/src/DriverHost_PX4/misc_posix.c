@@ -16,13 +16,17 @@ int request_firmware(const struct firmware **p, const char *name, struct device 
 
 	(void)dummy;
 
+	if (!p || !name)
+		return -EINVAL;
+
 	fd = open(name, O_RDONLY);
 	if (fd < 0) {
 		ret = -ENOENT;
 		goto fail;
 	}
 
-	if (fstat(fd, &st) < 0) {
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) ||
+	    st.st_size <= 0 || (uint64_t)st.st_size > (size_t)(SIZE_MAX - sizeof(*fw))) {
 		ret = -EIO;
 		goto fail;
 	}
@@ -39,6 +43,8 @@ int request_firmware(const struct firmware **p, const char *name, struct device 
 	remain = (ssize_t)st.st_size;
 	while (remain > 0) {
 		r = read(fd, data + (st.st_size - remain), (size_t)remain);
+		if (r < 0 && errno == EINTR)
+			continue;
 		if (r <= 0) {
 			ret = -EIO;
 			free(buf);

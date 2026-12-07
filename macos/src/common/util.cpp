@@ -133,8 +133,10 @@ bool Init(void */* mod */)
 
 	// Resolve symlinks
 	char resolved[PATH_MAX];
-	if (!realpath(buf, resolved))
+	if (!realpath(buf, resolved)) {
 		std::strncpy(resolved, buf, PATH_MAX - 1);
+		resolved[PATH_MAX - 1] = '\0';
+	}
 
 	// Find last slash (directory separator)
 	char *filename = std::strrchr(resolved, '/');

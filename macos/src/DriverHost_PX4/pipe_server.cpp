@@ -39,9 +39,15 @@ static int get_or_create_server_sock(const std::string &path)
 
 	::unlink(path.c_str()); /* remove stale socket file if any */
 
+	if (path.size() >= sizeof(sockaddr_un::sun_path)) {
+		::close(srv_fd);
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+
 	struct sockaddr_un addr = {};
 	addr.sun_family = AF_UNIX;
-	::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+	::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
 
 	if (::bind(srv_fd, reinterpret_cast<struct sockaddr *>(&addr),
 		   sizeof(addr)) < 0) {
@@ -58,6 +64,7 @@ static int get_or_create_server_sock(const std::string &path)
 
 	if (::listen(srv_fd, 16) < 0) {
 		::close(srv_fd);
+		::unlink(path.c_str());
 		return -1;
 	}
 
@@ -159,7 +166,7 @@ bool PipeServer::Accept(const std::wstring &name,
 		}
 
 		SetHandle(reinterpret_cast<HANDLE>(
-			static_cast<intptr_t>(client_fd)));
+			static_cast<intptr_t>(client_fd) + 1));
 		return true;
 	}
 }
