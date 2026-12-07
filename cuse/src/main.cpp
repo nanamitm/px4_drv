@@ -365,17 +365,16 @@ int LIBUSB_CALL Hotplug(libusb_context *, libusb_device *usb, libusb_hotplug_eve
     auto &manager = *context.manager;
     const Model &model = *context.model;
     // 通知の処理は libusb のイベントのスレッドで動くため、機器の初期化は Manager のスレッドへ移す。
-    // 処理するまで libusb_device を解放させないよう参照を取る。
+    // 処理するまで libusb_device を解放させないよう参照を取る（未実行で破棄されても確実に解放）。
     libusb_ref_device(usb);
+    std::shared_ptr<libusb_device> ref(usb, libusb_unref_device);
     if (event == LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED)
-        manager.Post([&manager, &model, usb] {
-            manager.Arrived(usb, model);
-            libusb_unref_device(usb);
+        manager.Post([&manager, &model, ref] {
+            manager.Arrived(ref.get(), model);
         });
     else
-        manager.Post([&manager, usb] {
-            manager.Left(usb);
-            libusb_unref_device(usb);
+        manager.Post([&manager, ref] {
+            manager.Left(ref.get());
         });
     return 0;
 }
@@ -436,11 +435,13 @@ int main()
         }
         hotplugs.push_back(hotplug);
     }
-    std::thread signals([&exit_signals, &manager] {
+    std::atomic_bool signals_done{false};
+    std::thread signals([&exit_signals, &manager, &signals_done] {
         int signal = 0;
         sigwait(&exit_signals, &signal);
         msg_info("exit requested by signal %d\n", signal);
         manager.RequestExit();
+        signals_done = true;
     });
     msg_info("px4-cused started\n");
     manager.Run();
@@ -449,7 +450,8 @@ int main()
     events_run = false;
     events.join();
     // シグナル以外の理由で Run() を抜けた場合も、sigwait のスレッドを回収できるようにする。
-    pthread_kill(signals.native_handle(), SIGTERM);
+    if (!signals_done)
+        pthread_kill(signals.native_handle(), SIGTERM);
     signals.join();
     if (manager.CloseCompletedUsb())
         libusb_exit(usb);

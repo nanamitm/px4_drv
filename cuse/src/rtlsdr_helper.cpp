@@ -35,6 +35,10 @@ RtlSdrHelperProcess::~RtlSdrHelperProcess()
 
 int RtlSdrHelperProcess::Spawn(const std::vector<std::string> &argv)
 {
+    if (argv.empty())
+        return -EINVAL;
+    if (pid_ > 0 || writer_.joinable() || output_ >= 0 || input_ >= 0)
+        Kill();
     int in[2] = {-1, -1}, out[2] = {-1, -1};
     if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) {
         const int e = errno;
@@ -206,14 +210,17 @@ void RtlSdrHelperProcess::WaitStopped(std::chrono::milliseconds limit)
         const auto deadline = std::chrono::steady_clock::now() + limit;
         int status = 0;
         pid_t done = 0;
-        while ((done = waitpid(pid_, &status, WNOHANG)) == 0 && std::chrono::steady_clock::now() < deadline)
+        while (((done = waitpid(pid_, &status, WNOHANG)) == 0 || (done < 0 && errno == EINTR))
+               && std::chrono::steady_clock::now() < deadline)
             usleep(10000);
-        if (done == 0) {
+        if (done != pid_) {
             msg_warn("RTL-SDR: helper stop deadline expired; killing process group %d\n", static_cast<int>(pid_));
             kill(-pid_, SIGKILL);
-            waitpid(pid_, &status, 0);
+            while ((done = waitpid(pid_, &status, 0)) < 0 && errno == EINTR) {
+            }
         }
-        Reap(status);
+        if (done == pid_)
+            Reap(status);
         pid_ = -1;
     }
     // 書き込み中の write は helper の終了でパイプが切れて戻る
@@ -228,7 +235,10 @@ std::uint32_t RtlSdrHelperProcess::Kill()
         // 形式不正や応答なしでは helper がまだ動いているため、プロセスグループごと止めてから回収する
         kill(-pid_, SIGKILL);
         int status = 0;
-        if (waitpid(pid_, &status, 0) == pid_)
+        pid_t done = 0;
+        while ((done = waitpid(pid_, &status, 0)) < 0 && errno == EINTR) {
+        }
+        if (done == pid_)
             Reap(status);
         pid_ = -1;
     }

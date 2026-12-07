@@ -195,6 +195,7 @@ void PosixIqProcess::Fail(const char *reason)
     msg_err("PX-S1UD: J.83B %s\n", reason);
     output_state_.ClearQuality();
     // 書き込み中の write を終わらせるため、helper を止める
+    std::lock_guard<std::mutex> pid_lock(pid_mutex_);
     if (pid_ > 0)
         kill(-pid_, SIGKILL);
 }
@@ -210,20 +211,25 @@ void PosixIqProcess::Stop()
     queued_.notify_all();
     // 書き込みのスレッドが標準入力を閉じると helper は終わる。helper が応答しない場合は
     // 書き込み中の write も戻らないため、期限を過ぎたらプロセスグループごと止めてパイプを切る
-    if (pid_ > 0) {
-        const auto deadline = std::chrono::steady_clock::now() + StopDeadline;
-        int status = 0;
-        pid_t done = 0;
-        while ((done = waitpid(pid_, &status, WNOHANG)) == 0 && std::chrono::steady_clock::now() < deadline)
-            usleep(10000);
-        if (done == 0) {
-            msg_warn("PX-S1UD: J.83B helper stop deadline expired; killing process group %d\n", static_cast<int>(pid_));
-            kill(-pid_, SIGKILL);
-            waitpid(pid_, &status, 0);
-        } else if (done > 0 && WIFSIGNALED(status) && !failed_) {
-            msg_warn("PX-S1UD: J.83B helper ended by signal %d\n", WTERMSIG(status));
+    {
+        std::lock_guard<std::mutex> pid_lock(pid_mutex_);
+        if (pid_ > 0) {
+            const auto deadline = std::chrono::steady_clock::now() + StopDeadline;
+            int status = 0;
+            pid_t done = 0;
+            while (((done = waitpid(pid_, &status, WNOHANG)) == 0 || (done < 0 && errno == EINTR))
+                   && std::chrono::steady_clock::now() < deadline)
+                usleep(10000);
+            if (done != pid_) {
+                msg_warn("PX-S1UD: J.83B helper stop deadline expired; killing process group %d\n", static_cast<int>(pid_));
+                kill(-pid_, SIGKILL);
+                while ((done = waitpid(pid_, &status, 0)) < 0 && errno == EINTR) {
+                }
+            } else if (WIFSIGNALED(status) && !failed_) {
+                msg_warn("PX-S1UD: J.83B helper ended by signal %d\n", WTERMSIG(status));
+            }
+            pid_ = -1;
         }
-        pid_ = -1;
     }
     if (writer_.joinable())
         writer_.join();

@@ -53,6 +53,8 @@ int RunOps(const std::vector<std::string> &args, std::chrono::milliseconds limit
     text.clear();
     spawned = false;
     status = -1;
+    if (args.empty())
+        return -EINVAL;
     // helper の ops は計算だけで終わる。標準出力を読み切ってから終了を待つ
     int out[2];
     if (pipe2(out, O_CLOEXEC))
@@ -63,10 +65,19 @@ int RunOps(const std::vector<std::string> &args, std::chrono::milliseconds limit
         argv.push_back(a.data());
     argv.push_back(nullptr);
     posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&actions);
+    posix_spawnattr_init(&attr);
     posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGPIPE);
+    posix_spawnattr_setsigdefault(&attr, &defaults);
+    posix_spawnattr_setpgroup(&attr, 0);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP);
     pid_t pid = -1;
-    const int rc = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    const int rc = posix_spawn(&pid, argv[0], &actions, &attr, argv.data(), environ);
+    posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     close(out[1]);
     if (rc) {
@@ -79,10 +90,23 @@ int RunOps(const std::vector<std::string> &args, std::chrono::milliseconds limit
     for (;;) {
         pollfd p{out[0], POLLIN, 0};
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        if (left <= 0 || poll(&p, 1, static_cast<int>(left)) <= 0)
+        if (left <= 0)
+            break;
+        const int prc = poll(&p, 1, static_cast<int>(left));
+        if (prc < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (prc == 0)
             break;
         const ssize_t got = read(out[0], buffer, sizeof(buffer));
-        if (got <= 0)
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (got == 0)
             break;
         text.append(buffer, static_cast<std::size_t>(got));
     }
@@ -94,7 +118,7 @@ int RunOps(const std::vector<std::string> &args, std::chrono::milliseconds limit
     while (((done = waitpid(pid, &raw, WNOHANG)) == 0 || (done < 0 && errno == EINTR)) && Clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     if (done != pid) {
-        kill(pid, SIGKILL);
+        kill(-pid, SIGKILL);
         while ((done = waitpid(pid, &raw, 0)) < 0 && errno == EINTR) {
         }
     }
@@ -121,10 +145,18 @@ void CollectBlocks(const libusb_transfer &transfer, std::vector<std::uint8_t> &b
             ++counts.empty;
             continue;
         }
+        if (d.actual_length > d.length) {
+            ++counts.bad;
+            continue;
+        }
+        const auto *data = libusb_get_iso_packet_buffer_simple(t, static_cast<unsigned>(i));
+        if (!data) {
+            ++counts.bad;
+            continue;
+        }
         if (d.actual_length % Block)
             ++counts.odd;
         const std::size_t whole = d.actual_length / Block * Block;
-        const auto *data = libusb_get_iso_packet_buffer_simple(t, static_cast<unsigned>(i));
         blocks.insert(blocks.end(), data, data + whole);
     }
 }
