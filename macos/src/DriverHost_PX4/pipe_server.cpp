@@ -98,7 +98,8 @@ PipeServer::~PipeServer()
 		return;
 
 	/* Graceful shutdown before base Pipe::~Pipe() calls close() */
-	int fd = static_cast<int>(reinterpret_cast<intptr_t>(handle_));
+	/* Accept() は fd 0 を未接続 (nullptr) と区別するため fd+1 を HANDLE に入れる。pipe.cpp の get_fd() と同じく 1 を引いて戻す */
+	int fd = static_cast<int>(reinterpret_cast<intptr_t>(handle_) - 1);
 	::shutdown(fd, SHUT_RDWR);
 }
 
