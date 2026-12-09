@@ -338,7 +338,6 @@ static void itedtv_usb_free_urb_buffers(struct itedtv_usb_context *ctx,
 	u32 i;
 	struct usb_device *dev = ctx->bus->usb.dev;
 	u32 num = ctx->num_works;
-	bool no_dma = ctx->no_dma;
 	struct itedtv_usb_work *works = ctx->works;
 
 	if (!works)
