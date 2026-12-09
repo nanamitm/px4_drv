@@ -19,7 +19,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 - Sony torne CECH-ZD1J に実験的に対応（WinUSB 版。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照）。復調と内蔵カードリーダーの制御を `DriverHost_PX4.exe` に統合。現行の統合版と配布設定の組み合わせで、専用INFで導入したx64版により地デジを約2時間21分受信し、TSの異常は0件でした（[長時間受信の記録](winusb/docs/torne-long-run.md)）。x64版TVTestでの地デジの受信中のUSBの抜き差しからの復帰を確認済み。TVTestでの映像復号、長時間録画は未確認です。過去の別設定・旧実装での実測結果とは区別し、検証範囲と導入方法は[統合手順](winusb/docs/cech-zd1j-integration.md)を参照。
 - I-O DATA GV-MVP/XZ3（USB ID `04BB:0530`）に実験的に対応（WinUSB 版。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照。アンテナへの外部給電が必要）。通常配布に専用BonDriverとINFを同梱し、選局・TS転送用のファームウェアは `DriverHost_PX4.exe` に内蔵します。x64とx86で地デジ・BS・110度CSの選局と受信を確認済み。専用INFで導入したx64版で110度CSを約3時間受信し、TSの異常は0件でした（TS転送の送出量が3 MiB固定の版）。本体の内蔵カードリーダーにも実験的に対応し、x64版で地デジ・BSの復号と、復号しながらの110度CSの約3時間25分の受信を確認しました（TSの異常は放送側の要因と判断したCC不整合1件）。PCのUSBポートへ直接接続した状態で、受信中のUSBの抜き差しからの復帰を確認済み。USB 2.0ハブを経由した接続では機器内のTSリングの取り出しが間に合わず受信できなかったため、PCのUSBポートへ直接接続してください。地デジ・BSの長時間受信、長時間録画、x86版のカードは未確認です。導入方法と検証範囲は[GV-MVP/XZ3対応の詳細](winusb/docs/gv-mvp-xz3.md)を参照。
 - PIXELA PIX-DT295（USB ID `06B8:103B`）に実験的に対応（WinUSB 版、アンテナへの外部給電が必要。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照）。選局・TS転送用のファームウェアは `DriverHost_PX4.exe` に内蔵しているため、`DriverHost_PX4.ini` を変更せずに利用できます。x64で地デジ・BS・110度CSの選局と受信、同梱の `WinSCard.dll` による内蔵カードリーダーとの通信、地デジ・110度CSでの約4時間と110度CSでの約2時間44分の連続受信を確認済み。後者では番組の切り替わりの時刻にCCの飛びが1件あり、原因は特定していません。2台を同時に使い、B-CASカードを挿した側を受信中に抜き差しして、受信の再開を確認済み（内蔵カードリーダーでの復号の再開には、TvCas の `fb3e24b` 以降の TVCAS が必要です）。x86版の実機受信、スリープ復帰は未確認です。導入方法と検証範囲は[PIX-DT295対応の詳細](winusb/docs/pix-dt295.md)を参照。
-- PIXELA XIT-SQR100（USB ID `06B8:106B`）に実験的に対応（Linux 版と WinUSB 版、BS/CS アンテナへの給電は非対応）。[yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PX-MLT 系と同じ方式でスカパー！プレミアムサービス光 (J.83 Annex B) の選局を加えました。WinUSB 版の x64 と x86 で地デジ・BS・110度CS・J.83B の選局と受信、x64 で同梱の `WinSCard.dll` による内蔵カードリーダーとの通信と地デジ・BS・110度CS の復号、PX-MLT 系との同時受信、受信中の USB の抜き差しからの復帰を短時間確認済み (各チャンネルの受信は数十秒、同期・TEI・連続性のエラーは0件)。x64 の TVTest で内蔵カードリーダーを使って復号しながら約3時間連続受信し、同期・TEI のエラーとカード通信の失敗は0件、連続性の飛びは1件でした。Linux 版は x86_64 の実機で地デジ・BS・110度CS・J.83B の選局と受信を短時間確認済み (同期・連続性のエラーは0件、地デジの TEI は数件)。Linux 版の内蔵カードリーダー、3時間を超える受信、スカパー！プレミアムサービスのカードは未確認です。詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照。
+- PIXELA XIT-SQR100（USB ID `06B8:106B`）に実験的に対応（Linux 版と WinUSB 版、BS/CS アンテナへの給電は非対応）。[yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PX-MLT 系と同じ方式でスカパー！プレミアムサービス光 (J.83 Annex B) の選局を加えました。WinUSB 版の x64 と x86 で地デジ・BS・110度CS・J.83B の選局と受信、x64 で同梱の `WinSCard.dll` による内蔵カードリーダーとの通信と地デジ・BS・110度CS の復号、PX-MLT 系との同時受信、受信中の USB の抜き差しからの復帰を短時間確認済み (各チャンネルの受信は数十秒、同期・TEI・連続性のエラーは0件)。x64 の TVTest で内蔵カードリーダーを使って復号しながら約3時間連続受信し、同期・TEI のエラーとカード通信の失敗は0件、連続性の飛びは1件でした。Linux 版は x86_64 の実機で地デジ・BS・110度CS・J.83B の選局と受信、pcscd 経由の内蔵カードリーダーとの通信、受信中のカードと USB の抜き差しからの復帰を短時間確認済み (同期・連続性のエラーは0件、地デジの TEI は数件)。3時間を超える受信、スカパー！プレミアムサービスのカードは未確認です。詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照。
 - 最新coaxの選局改善、複数台管理、初回ロック待ちと自動復帰の設定は[統合版の保守情報](winusb/docs/torne-integration-notes.md)、DLL・EXEの署名と信頼登録は[アプリケーション署名](winusb/docs/application-signing.md)を参照。
 
 動作確認は Windows 10 / Windows 11 (x64) で行っています。
@@ -101,7 +101,7 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - [hendecarows 氏のフォーク](https://github.com/hendecarows/px4_drv) での更新を取り込み、DTV03A-1TU に対応 (v0.5.4 以降)
 - チップ構成が一部変更された、ロット番号 2309 (2023年9月) 以降の DTV02A-1T1S-U に対応 (v0.4.5 以降)
 - PX-MLT5PE のリブランド品である DTV02A-5TS-P (USB Product ID: 0x924e) に対応 (v0.6.0 以降)
-- [yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PIXELA XIT-SQR100 に実験的に対応 (地デジ・BS/CS・J.83 Annex B、内蔵カードリーダー)。WinUSB 版の x64 で受信と内蔵カードリーダーを、Linux 版の x86_64 で地デジ・BS/CS・J.83B の受信を短時間確認済みで、詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照
+- [yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PIXELA XIT-SQR100 に実験的に対応 (地デジ・BS/CS・J.83 Annex B、内蔵カードリーダー)。WinUSB 版の x64 で受信と内蔵カードリーダーを、Linux 版の x86_64 で地デジ・BS/CS・J.83B の受信と内蔵カードリーダーを短時間確認済みで、詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照
 - PIXELA PIX-DT295 (`06b8:103b`) と Sony torne CECH-ZD1J (`054c:04b2`) に実験的に対応
   - カーネルモジュールではなく、libusb で機器を動かして CUSE でデバイスファイルを作るユーザー空間のデーモン `px4-cused` で対応し、カーネルのヘッダーと DKMS は不要
   - 受信は `/dev/dt295videoN` と `/dev/tornevideoN` で、既存の機種と同じ PTX の ioctl で recpt1 などから選局できる。内蔵カードリーダーは `px4-drv-pcsc` から利用できる
@@ -453,7 +453,7 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 	$ ls /dev/sqr100video*
 	/dev/sqr100video0
 
-ISDB-T・ISDB-S と、拡張 ioctl による J.83 Annex B を受信できます (Linux 版の実機では受信を確認済みで、内蔵カードリーダーは未確認)。
+ISDB-T・ISDB-S と、拡張 ioctl による J.83 Annex B を受信できます (Linux 版の実機でも受信と内蔵カードリーダーを確認済み)。
 
 ##### PIXELA PIX-DT295 / Sony torne CECH-ZD1J を接続した場合
 
