@@ -219,10 +219,11 @@ void DeviceManager::Remove(const std::wstring &path)
 		if (it == devices_.end()) return;
 
 		removed = std::move(it->second);
-		devices_.erase(it);
 		removed->SetAvailability(false);
+		/* 一覧から消した直後の失敗も抜去として区別させるため、WinUSB 版と同じく一覧のロックの下で記録する */
+		receiver_manager_.MarkRemoved(path);
+		devices_.erase(it);
 	}
-	receiver_manager_.MarkRemoved(path);
 	removed.reset();
 }
 
