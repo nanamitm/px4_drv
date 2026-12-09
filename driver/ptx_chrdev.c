@@ -857,6 +857,7 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		case PTX_ISDB_T_SYSTEM:
 		case PTX_ISDB_S_SYSTEM:
 		case PTX_ISDB_C_SYSTEM:
+			/* 未指定 (0) は対応方式のビットと照合できないため個別に受け付け、チャンネル番号から方式を判定する既定の動作へ戻す */
 			if (mode == PTX_UNSPECIFIED_SYSTEM || (chrdev->system_cap & mode))
 				chrdev->params.system = mode;
 			else
