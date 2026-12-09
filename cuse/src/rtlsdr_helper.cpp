@@ -213,7 +213,9 @@ void RtlSdrHelperProcess::WaitStopped(std::chrono::milliseconds limit)
         while (((done = waitpid(pid_, &status, WNOHANG)) == 0 || (done < 0 && errno == EINTR))
                && std::chrono::steady_clock::now() < deadline)
             usleep(10000);
-        if (done != pid_) {
+        // ECHILD などで回収済みと分かった場合は、番号が再利用された別のプロセスグループへ送らないよう kill しない
+        const bool expired = done == 0 || (done < 0 && errno == EINTR);
+        if (expired) {
             msg_warn("RTL-SDR: helper stop deadline expired; killing process group %d\n", static_cast<int>(pid_));
             kill(-pid_, SIGKILL);
             while ((done = waitpid(pid_, &status, 0)) < 0 && errno == EINTR) {
