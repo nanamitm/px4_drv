@@ -97,13 +97,18 @@ int ringbuffer_alloc(struct ringbuffer *ringbuf, size_t size)
 
 	ringbuffer_lock(ringbuf);
 
+	if (!size) {
+		ringbuffer_unlock(ringbuf);
+		return -EINVAL;
+	}
+
 	if (ringbuf->buf && ringbuf->size != size)
 		ringbuffer_free_nolock(ringbuf);
 
-	ringbuf->size = 0;
 	ringbuffer_reset_nolock(ringbuf);
 
 	if (!ringbuf->buf) {
+		ringbuf->size = 0;
 #ifdef __GFP_RETRY_MAYFAIL
 		ringbuf->buf = (u8 *)__get_free_pages(GFP_KERNEL | __GFP_RETRY_MAYFAIL,
 						      get_order(size));
