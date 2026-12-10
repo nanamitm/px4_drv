@@ -19,7 +19,7 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-cd $(dirname $0)
+cd "$(dirname "$0")"
 
 # Update version in dkms.conf
 sed -i -e "s/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"$version\"/" dkms.conf
