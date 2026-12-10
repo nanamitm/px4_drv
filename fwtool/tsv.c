@@ -55,7 +55,10 @@ int load(const uint8_t *buf, size_t buf_len, struct tsv_data *tsv, void *str_poo
 				l--;
 			}
 
-			if (pp && pp > pb) {
+			if (!pp && p > pb)
+				pp = p;
+
+			if (pp && (pp > pb || (!newline || num > 0))) {
 				size_t sl = pp - pb + 1;
 
 				if (pool_p) {

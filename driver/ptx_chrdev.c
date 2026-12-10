@@ -152,6 +152,20 @@ fail:
 	return ret;
 }
 
+/* read() で待つ間の起床条件
+ * リングバッファへの書き込みは、受信の開始後に read() か poll() が呼ばれた時点で始まる
+ * 受信の停止中に read() へ入ると入口の ringbuffer_ready_read() は失敗し、その直後に START されると、書き込みが始まらないままデータを待ち続ける
+ * START は待っている利用者を起こすため、起床のたびにここで書き込みの開始をやり直す (書き込み中と停止中は何もしない) */
+static bool ptx_chrdev_read_wakeable(struct ptx_chrdev *chrdev,
+				     struct ptx_chrdev_group *group)
+{
+	ringbuffer_ready_read(chrdev->ringbuf);
+
+	return likely(ringbuffer_is_readable(chrdev->ringbuf)) ||
+	       unlikely(!ringbuffer_is_running(chrdev->ringbuf)) ||
+	       unlikely(!atomic_read(&group->available));
+}
+
 static ssize_t ptx_chrdev_read(struct file *file,
 			       char __user *buf, size_t count, loff_t *ppos)
 {
@@ -182,9 +196,7 @@ static ssize_t ptx_chrdev_read(struct file *file,
 				break;
 			}
 		} else if (wait_event_interruptible(chrdev->ringbuf_wait,
-					     likely(ringbuffer_is_readable(chrdev->ringbuf)) ||
-					     unlikely(!ringbuffer_is_running(chrdev->ringbuf)) ||
-					     unlikely(!atomic_read(&group->available)))) {
+					     ptx_chrdev_read_wakeable(chrdev, group))) {
 			if (unlikely(remain == count))
 				ret = -EINTR;
 
@@ -857,7 +869,8 @@ static long ptx_chrdev_unlocked_ioctl(struct file *file,
 		case PTX_ISDB_T_SYSTEM:
 		case PTX_ISDB_S_SYSTEM:
 		case PTX_ISDB_C_SYSTEM:
-			if (chrdev->system_cap & mode)
+			/* 未指定 (0) は対応方式のビットと照合できないため個別に受け付け、チャンネル番号から方式を判定する既定の動作へ戻す */
+			if (mode == PTX_UNSPECIFIED_SYSTEM || (chrdev->system_cap & mode))
 				chrdev->params.system = mode;
 			else
 				ret = -EINVAL;
@@ -979,10 +992,11 @@ int ptx_chrdev_context_create(const char *name, const char *devname,
 	ctx->class = class_create(THIS_MODULE, name);
 #endif
 	if (IS_ERR(ctx->class)) {
+		ret = PTR_ERR(ctx->class);
 		pr_err("ptx_chrdev_context_create: class_create(\"%s\") failed.\n",
 		       name);
 		kfree(ctx);
-		return PTR_ERR(ctx->class);
+		return ret;
 	}
 
 	ret = alloc_chrdev_region(&ctx->dev_base, 0, total_num, name);
@@ -1026,18 +1040,21 @@ static void ptx_chrdev_context_release(struct kref *kref)
 
 void ptx_chrdev_context_destroy(struct ptx_chrdev_context *chrdev_ctx)
 {
-	struct ptx_chrdev_group *group, *tmp_group;
+	struct ptx_chrdev_group *group;
 
 	mutex_lock(&ctx_list_lock);
 	list_del(&chrdev_ctx->list);
 	mutex_unlock(&ctx_list_lock);
 
-	mutex_lock(&chrdev_ctx->lock);
-	list_for_each_entry_safe(group, tmp_group,
-				 &chrdev_ctx->group_list, list) {
+	for (;;) {
+		mutex_lock(&chrdev_ctx->lock);
+		group = list_first_entry_or_null(&chrdev_ctx->group_list,
+						 struct ptx_chrdev_group, list);
+		mutex_unlock(&chrdev_ctx->lock);
+		if (!group)
+			break;
 		ptx_chrdev_group_destroy(group);
 	}
-	mutex_unlock(&chrdev_ctx->lock);
 
 	kref_put(&chrdev_ctx->kref, ptx_chrdev_context_release);
 	return;

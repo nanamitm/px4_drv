@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <poll.h>
 
@@ -130,6 +131,15 @@ bool Pipe::Write(const void *buf, std::size_t size, std::size_t &return_size,
 
 	int fd        = get_fd(handle_);
 	int cancel_fd = _px4_event_fd(cancel_event);
+
+	/* macOS の AF_UNIX は MSG_DONTWAIT を指定しても、空き容量を超える send() が
+	 * 待機を続けることがある。読み出しの止まった相手で取り消しが効かなくなるため、
+	 * 記述子自体を非ブロッキングにする。受信側も poll() と MSG_DONTWAIT で待つため影響しない */
+	int flags = ::fcntl(fd, F_GETFL);
+	if (flags < 0 || (!(flags & O_NONBLOCK) && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+		error_.assign(errno, std::generic_category());
+		return false;
+	}
 
 	const char *p     = static_cast<const char *>(buf);
 	std::size_t left  = size;

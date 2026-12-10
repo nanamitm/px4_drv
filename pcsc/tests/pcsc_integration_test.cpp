@@ -62,7 +62,9 @@ int main()
 	assert(SCardDisconnect(handle, SCARD_UNPOWER_CARD) == SCARD_S_SUCCESS);
 
 	/* pcscd の状態監視は 400ms ごとに検出するため、注入した障害が監視で消費されるまで待ってから結果を見る */
-	const std::string control = std::getenv("PX4_IFD_TEST_CONTROL");
+	const char *control_env = std::getenv("PX4_IFD_TEST_CONTROL");
+	assert(control_env && *control_env);
+	const std::string control = control_env;
 	const auto inject = [&](const char *name, const char *content) {
 		const std::string path = control + "/" + name, temporary = path + ".tmp";
 		std::ofstream(temporary) << content;

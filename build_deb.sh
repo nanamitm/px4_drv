@@ -1,6 +1,8 @@
 #!/bin/bash
 
-set -CEuo pipefail
+set -CEeuo pipefail
+
+cd "$(dirname "$0")"
 
 # Prep
 sudo apt-get install -y debhelper devscripts dh-exec dkms dpkg

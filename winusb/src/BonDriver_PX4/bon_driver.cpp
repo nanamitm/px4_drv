@@ -744,6 +744,9 @@ std::uint32_t BonDriver::PurgeStreamLocked()
 {
 	std::uint32_t epoch = 0;
 
+	if (!open_ || !data_pipe_)
+		return 0;
+
 	/*
 	 * データのパイプの PURGE は世代を変えず、応答も待たないため、DriverHost がパージを処理する前に送った TS が
 	 * パイプと受信中のバッファーに残り、パージ後の TS の前に渡っていた (J.83B の選局直後の CC の飛び)。
@@ -831,6 +834,8 @@ const BOOL BonDriver::SetChannel(const DWORD dwSpace, const DWORD dwChannel)
 
 	try {
 		std::lock_guard<std::mutex> lock(mtx_);
+		if (!open_)
+			return FALSE;
 		bool removed = false;
 
 		ret = TuneLocked(param_set, removed);

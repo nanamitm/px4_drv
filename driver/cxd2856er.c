@@ -1663,19 +1663,21 @@ int cxd2856er_read_cnr_raw_isdbt(struct cxd2856er_demod *demod, u16 *value)
 
 	ret = cxd2856er_write_slvt_reg(demod, 0x00, 0x60);
 	if (ret)
-		return ret;
+		goto unfreeze;
 
 	ret = cxd2856er_read_slvt_regs(demod, 0x28, tmp, 2);
-	if (ret)
-		return ret;
+	if (!ret)
+		*value = (tmp[0] << 8) | tmp[1];
 
-	ret = cxd2856er_write_slvt_reg(demod, 0x01, 0x00);
-	if (ret)
-		return ret;
+unfreeze:
+	{
+		int unfreeze_ret = cxd2856er_write_slvt_reg(demod, 0x01, 0x00);
 
-	*value = (tmp[0] << 8) | tmp[1];
+		if (!ret)
+			ret = unfreeze_ret;
+	}
 
-	return 0;
+	return ret;
 }
 
 int cxd2856er_read_cnr_raw_isdbs(struct cxd2856er_demod *demod, u16 *value)
@@ -1694,7 +1696,7 @@ int cxd2856er_read_cnr_raw_isdbs(struct cxd2856er_demod *demod, u16 *value)
 		return ret;
 
 	if (tmp[0] & 0x01)
-		*value = ((tmp[1] << 8) & 0x1f) | tmp[2];
+		*value = ((tmp[1] & 0x1f) << 8) | tmp[2];
 	else
 		*value = 0x5af;
 

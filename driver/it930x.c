@@ -83,11 +83,12 @@ static int it930x_ctrl_msg(struct it930x_bridge *it930x,
 {
 	int ret;
 	struct it930x_priv *priv = it930x->priv;
-	u8 *buf, len, seq;
+	u8 *buf, seq;
+	size_t len;
 	u16 csum, csum2;
 	int rlen = 256;
 
-	if (wbuf && wbuf->len > (255 - 3 - 2))
+	if (wbuf && wbuf->len > (255 - 4 - 2))
 		return -EINVAL;
 
 	mutex_lock(&priv->ctrl_lock);
@@ -98,7 +99,7 @@ static int it930x_ctrl_msg(struct it930x_bridge *it930x,
 		len += wbuf->len;
 	seq = priv->seq++;
 
-	buf[0] = len - 1;
+	buf[0] = (u8)(len - 1);
 	buf[1] = ((cmd >> 8) & 0xff);
 	buf[2] = (cmd & 0xff);
 	buf[3] = seq;
@@ -212,7 +213,7 @@ int it930x_write_regs(struct it930x_bridge *it930x, u32 reg, u8 *wbuf, u8 len)
 	u8 buf[250];
 	struct it930x_ctrl_buf wb;
 
-	if (!wbuf || !len || len > (250 - 6))
+	if (!wbuf || !len || len > (249 - 6))
 		return -EINVAL;
 
 	buf[0] = len;
@@ -317,7 +318,7 @@ static int it930x_i2c_master_request(void *i2c_priv,
 		{
 			struct it930x_ctrl_buf wb;
 
-			if (len > (250 - 3)) {
+			if (len > (249 - 3)) {
 				ret = -EINVAL;
 				break;
 			}
@@ -678,7 +679,26 @@ int it930x_load_firmware(struct it930x_bridge *it930x, const char *filename)
 
 	for (i = 0; i < n; i += len) {
 		const u8 *p = &fw->data[i];
-		unsigned j, m = p[3];
+		unsigned j, m;
+		size_t hdr_len;
+
+		if (n - i < 4) {
+			dev_err(it930x->dev,
+				"it930x_load_firmware: Truncated firmware header. Abort. (ofs: %zx)\n",
+				i);
+			ret = -ECANCELED;
+			goto exit;
+		}
+
+		m = p[3];
+		hdr_len = 4 + ((size_t)m * 3);
+		if (n - i < hdr_len) {
+			dev_err(it930x->dev,
+				"it930x_load_firmware: Truncated firmware block table. Abort. (ofs: %zx)\n",
+				i);
+			ret = -ECANCELED;
+			goto exit;
+		}
 
 		len = 0;
 
@@ -690,17 +710,25 @@ int it930x_load_firmware(struct it930x_bridge *it930x, const char *filename)
 			goto exit;
 		}
 
-		for(j = 0; j < m; j++)
+		for (j = 0; j < m; j++)
 			len += p[6 + (j * 3)];
 
 		if (!len) {
 			dev_warn(it930x->dev,
-				 "it930x_load_firmware: No data in the block. (ofs: %zx)\n",
+				 "it930x_load_firmware: No data in the block. Abort. (ofs: %zx)\n",
 				 i);
-			continue;
+			ret = -ECANCELED;
+			goto exit;
 		}
 
-		len += 4 + ((size_t)m * 3);
+		len += hdr_len;
+		if (len > n - i || len > (255 - 4 - 2)) {
+			dev_err(it930x->dev,
+				"it930x_load_firmware: Invalid firmware block length. Abort. (ofs: %zx, len: %zu)\n",
+				i, len);
+			ret = -ECANCELED;
+			goto exit;
+		}
 
 		/* send firmware block */
 
@@ -1139,15 +1167,17 @@ int it930x_purge_psb(struct it930x_bridge *it930x, int timeout)
 	if (it930x->bus.type != ITEDTV_BUS_USB)
 		return -EINVAL;
 
-	ret = it930x_write_reg_mask(it930x, 0xda1d, 0x01, 0x01);
-	if (ret)
-		return ret;
-
 	len = 1024;
 
 	p = kmalloc(len, GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
+
+	ret = it930x_write_reg_mask(it930x, 0xda1d, 0x01, 0x01);
+	if (ret) {
+		kfree(p);
+		return ret;
+	}
 
 	ret = itedtv_bus_stream_rx(&it930x->bus, p, &len, timeout);
 	kfree(p);

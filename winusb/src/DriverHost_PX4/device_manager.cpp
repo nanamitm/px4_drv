@@ -190,8 +190,11 @@ void DeviceManager::Add(const std::wstring &path, const std::pair<DeviceType, px
 			break;
 		auto dev = std::make_shared<px4::xz3::Device>(path, def.second, ++index_, receiver_manager_);
 		const int ret = dev->Init();
-		if (!ret) devices_.emplace(path, std::move(dev));
-		else msg_err("GV-MVP/XZ3: device initialization failed ret=%d\n", ret);
+		if (!ret) {
+			if (dev->HasCardReader())
+				card_reader_generation_.fetch_add(1);
+			devices_.emplace(path, std::move(dev));
+		} else msg_err("GV-MVP/XZ3: device initialization failed ret=%d\n", ret);
 		break;
 	}
 	case px4::DeviceType::PIXDT295:

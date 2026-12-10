@@ -4,6 +4,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <windows.h>
 
@@ -65,11 +66,13 @@ int msg_printf(const char *format, ...)
 	}
 
 	va_start(args, format);
-	c = vsprintf_s(buf + prefix, sizeof(buf) - prefix, format, args);
+	c = _vsnprintf_s(buf + prefix, sizeof(buf) - prefix, _TRUNCATE, format, args);
 	va_end(args);
 
-	if (c < 0)
-		return c;
+	if (c < 0) {
+		buf[sizeof(buf) - 1] = '\0';
+		c = (int)strlen(buf + prefix);
+	}
 	if (c > 0)
 		at_line_start = (buf[prefix + c - 1] == '\n') ? 1 : 0;
 	c += prefix;

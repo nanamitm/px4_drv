@@ -23,6 +23,7 @@ constexpr unsigned int PURGE_TIMEOUT_MS = 1000;
 RingBuffer::RingBuffer(std::size_t size)
 	: state_(0),
 	buf_(nullptr),
+	buf_size_(0),
 	actual_size_(0),
 	head_(0),
 	tail_(0),

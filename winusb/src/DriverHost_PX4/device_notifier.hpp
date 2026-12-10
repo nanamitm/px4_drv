@@ -50,6 +50,7 @@ private:
 	HDEVNOTIFY notify_handle_;
 	std::mutex mtx_;
 	std::condition_variable cond_;
+	bool done_;
 	std::atomic_bool ready_;
 	std::thread th_;
 };

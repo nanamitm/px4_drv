@@ -19,7 +19,7 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 - Sony torne CECH-ZD1J に実験的に対応（WinUSB 版。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照）。復調と内蔵カードリーダーの制御を `DriverHost_PX4.exe` に統合。現行の統合版と配布設定の組み合わせで、専用INFで導入したx64版により地デジを約2時間21分受信し、TSの異常は0件でした（[長時間受信の記録](winusb/docs/torne-long-run.md)）。x64版TVTestでの地デジの受信中のUSBの抜き差しからの復帰を確認済み。TVTestでの映像復号、長時間録画は未確認です。過去の別設定・旧実装での実測結果とは区別し、検証範囲と導入方法は[統合手順](winusb/docs/cech-zd1j-integration.md)を参照。
 - I-O DATA GV-MVP/XZ3（USB ID `04BB:0530`）に実験的に対応（WinUSB 版。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照。アンテナへの外部給電が必要）。通常配布に専用BonDriverとINFを同梱し、選局・TS転送用のファームウェアは `DriverHost_PX4.exe` に内蔵します。x64とx86で地デジ・BS・110度CSの選局と受信を確認済み。専用INFで導入したx64版で110度CSを約3時間受信し、TSの異常は0件でした（TS転送の送出量が3 MiB固定の版）。本体の内蔵カードリーダーにも実験的に対応し、x64版で地デジ・BSの復号と、復号しながらの110度CSの約3時間25分の受信を確認しました（TSの異常は放送側の要因と判断したCC不整合1件）。PCのUSBポートへ直接接続した状態で、受信中のUSBの抜き差しからの復帰を確認済み。USB 2.0ハブを経由した接続では機器内のTSリングの取り出しが間に合わず受信できなかったため、PCのUSBポートへ直接接続してください。地デジ・BSの長時間受信、長時間録画、x86版のカードは未確認です。導入方法と検証範囲は[GV-MVP/XZ3対応の詳細](winusb/docs/gv-mvp-xz3.md)を参照。
 - PIXELA PIX-DT295（USB ID `06B8:103B`）に実験的に対応（WinUSB 版、アンテナへの外部給電が必要。Linux 版はユーザー空間のデーモン `px4-cused` で対応し、[変更点 (Linux 版)](#変更点-linux-版) を参照）。選局・TS転送用のファームウェアは `DriverHost_PX4.exe` に内蔵しているため、`DriverHost_PX4.ini` を変更せずに利用できます。x64で地デジ・BS・110度CSの選局と受信、同梱の `WinSCard.dll` による内蔵カードリーダーとの通信、地デジ・110度CSでの約4時間と110度CSでの約2時間44分の連続受信を確認済み。後者では番組の切り替わりの時刻にCCの飛びが1件あり、原因は特定していません。2台を同時に使い、B-CASカードを挿した側を受信中に抜き差しして、受信の再開を確認済み（内蔵カードリーダーでの復号の再開には、TvCas の `fb3e24b` 以降の TVCAS が必要です）。x86版の実機受信、スリープ復帰は未確認です。導入方法と検証範囲は[PIX-DT295対応の詳細](winusb/docs/pix-dt295.md)を参照。
-- PIXELA XIT-SQR100（USB ID `06B8:106B`）に実験的に対応（Linux 版と WinUSB 版、BS/CS アンテナへの給電は非対応）。[yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PX-MLT 系と同じ方式でスカパー！プレミアムサービス光 (J.83 Annex B) の選局を加えました。WinUSB 版の x64 と x86 で地デジ・BS・110度CS・J.83B の選局と受信、x64 で同梱の `WinSCard.dll` による内蔵カードリーダーとの通信と地デジ・BS・110度CS の復号、PX-MLT 系との同時受信、受信中の USB の抜き差しからの復帰を短時間確認済み (各チャンネルの受信は数十秒、同期・TEI・連続性のエラーは0件)。x64 の TVTest で内蔵カードリーダーを使って復号しながら約3時間連続受信し、同期・TEI のエラーとカード通信の失敗は0件、連続性の飛びは1件でした。Linux 版の実機動作、3時間を超える受信、スカパー！プレミアムサービスのカードは未確認です。詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照。
+- PIXELA XIT-SQR100（USB ID `06B8:106B`）に実験的に対応（Linux 版と WinUSB 版、BS/CS アンテナへの給電は非対応）。[yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PX-MLT 系と同じ方式でスカパー！プレミアムサービス光 (J.83 Annex B) の選局を加えました。WinUSB 版の x64 と x86 で地デジ・BS・110度CS・J.83B の選局と受信、x64 で同梱の `WinSCard.dll` による内蔵カードリーダーとの通信と地デジ・BS・110度CS の復号、PX-MLT 系との同時受信、受信中の USB の抜き差しからの復帰を短時間確認済み (各チャンネルの受信は数十秒、同期・TEI・連続性のエラーは0件)。x64 の TVTest で内蔵カードリーダーを使って復号しながら約3時間連続受信し、同期・TEI のエラーとカード通信の失敗は0件、連続性の飛びは1件でした。Linux 版は x86_64 の実機で地デジ・BS・110度CS・J.83B の選局と受信、pcscd 経由の内蔵カードリーダーとの通信、受信中のカードと USB の抜き差しからの復帰を短時間確認済み (同期・連続性のエラーは0件、地デジの TEI は数件)。J.83B と BS をそれぞれ1時間連続受信し、同期・TEI・連続性のエラーは0件でした。3時間を超える受信、スカパー！プレミアムサービスのカードは未確認です。詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照。
 - 最新coaxの選局改善、複数台管理、初回ロック待ちと自動復帰の設定は[統合版の保守情報](winusb/docs/torne-integration-notes.md)、DLL・EXEの署名と信頼登録は[アプリケーション署名](winusb/docs/application-signing.md)を参照。
 
 動作確認は Windows 10 / Windows 11 (x64) で行っています。
@@ -73,6 +73,9 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 - コピー型の `GetTsStream()` で、呼び出し元のバッファを越えて TS を書き込むことがある問題を修正 (v0.7.0 以降)
 - DriverHost_PX4 のログファイルの末尾に、前回起動時のログが残る問題を修正 (v0.7.0 以降)
 - PX-M1UR などの USB バスパワーで動作するチューナーで、内蔵カードリーダーを使っている間に未使用の受信回路へ給電され、同じ PC に接続した別のチューナーの受信品質が下がることがある問題を修正 (v0.7.1 以降)
+- PX4 系チューナー (PX-W3U4 / PX-Q3U4 / PX-W3PE4 / PX-Q3PE4 / PX-W3PE5 / PX-Q3PE5) で、地デジ 2系統目 (T1) の受信中に 1系統目 (T0) を初めて選局すると T1 の映像が乱れる問題を修正 (v0.7.2 以降)
+- DriverHost_PX4 のアイドル終了と次の BonDriver のオープンや内蔵カードリーダー接続が重なって失敗する競合を解消 (v0.7.2 以降)
+- PX4 系の 2基連動構成で相方の電源投入に失敗したときに受信機と電源の状態を戻さない問題と、R850 / RT710 初期化失敗時のロック未破棄を修正 (v0.7.2 以降)
 - 受信中に USB を抜き差ししたとき、BonDriver が挿し直した機器の受信機へつなぎ直し、チャンネルを変えずに受信を再開するように改善。抜去した機器の破棄を待つ間に、挿し直した機器の認識が止まる問題も修正。PX-W3U4・XIT-SQR100・PIX-DT295・RTL-SDR・PX-BCUD・PX-S1UD・torne・GV-MVP/XZ3・MSi2500 で確認済み。詳細と未確認の機種は[抜去後の受信機のつなぎ直し](winusb/docs/receiver-reconnect-after-removal.md)を参照
 - 内蔵カードリーダーへの `SCardReconnect()` が、挿し直した機器ではなく抜去した機器へつながり続け、復号を再開できない問題を修正
 
@@ -101,7 +104,7 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - [hendecarows 氏のフォーク](https://github.com/hendecarows/px4_drv) での更新を取り込み、DTV03A-1TU に対応 (v0.5.4 以降)
 - チップ構成が一部変更された、ロット番号 2309 (2023年9月) 以降の DTV02A-1T1S-U に対応 (v0.4.5 以降)
 - PX-MLT5PE のリブランド品である DTV02A-5TS-P (USB Product ID: 0x924e) に対応 (v0.6.0 以降)
-- [yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PIXELA XIT-SQR100 に実験的に対応 (地デジ・BS/CS・J.83 Annex B、内蔵カードリーダー)。WinUSB 版の x64 で受信と内蔵カードリーダーを短時間確認済みで、詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照
+- [yyya-nico 氏のフォーク](https://github.com/yyya-nico/px4_drv/tree/feat/support-sqr100) の対応を移植し、PIXELA XIT-SQR100 に実験的に対応 (地デジ・BS/CS・J.83 Annex B、内蔵カードリーダー)。WinUSB 版の x64 で受信と内蔵カードリーダーを、Linux 版の x86_64 で地デジ・BS/CS・J.83B の受信と内蔵カードリーダーを短時間確認済みで、詳細は [XIT-SQR100 対応の移植記録](docs/20261114_xitsqr100_port.md) を参照
 - PIXELA PIX-DT295 (`06b8:103b`) と Sony torne CECH-ZD1J (`054c:04b2`) に実験的に対応
   - カーネルモジュールではなく、libusb で機器を動かして CUSE でデバイスファイルを作るユーザー空間のデーモン `px4-cused` で対応し、カーネルのヘッダーと DKMS は不要
   - 受信は `/dev/dt295videoN` と `/dev/tornevideoN` で、既存の機種と同じ PTX の ioctl で recpt1 などから選局できる。内蔵カードリーダーは `px4-drv-pcsc` から利用できる
@@ -143,6 +146,11 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - PX-M1UR などの USB バスパワーで動作するチューナーで、内蔵カードリーダーを使っている間に未使用の受信回路へ給電され、同じ PC に接続した別のチューナーの受信品質が下がることがある問題を修正 (v0.7.1 以降)
 - 内蔵カードリーダーのカード検出が一時的に失敗すると、録画中の復号がその録画の終わりまで再開しなくなることがある問題を修正 (v0.7.1 以降)
 - pcscd の起動時や USB の接続直後に、内蔵カードリーダーが認識されないことがある問題を修正 (v0.7.1 以降)
+- https://github.com/tsukumijima/px4_drv/pull/47 をマージし、厳格なプロトタイプ宣言が必要な環境でのビルド互換性を改善 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/48 をマージし、`O_NONBLOCK` 読み出し・`poll()` による受信通知・ISDB-S 相対 TS 番号の境界検査・ロック確認時の I2C エラー伝播を修正 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/49 をマージし、復調器のロック状態・地上波の部分受信フラグ・ISDB-S の TMCC TSID 一覧を取得する ioctl を追加 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/56 をマージし、PX4 系チューナーで地デジ 2系統目 (T1) の受信中に 1系統目 (T0) を初めて選局すると T1 の映像が乱れる問題を修正 (v0.7.2 以降)
+- PX4 系の 2基連動構成で相方の電源投入に失敗したときに受信機と電源の状態を戻さない問題と、R850 / RT710 初期化失敗時のロック未破棄を修正 (v0.7.2 以降)
 
 #### ビルド・ドキュメント
 
@@ -151,6 +159,8 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - README (このページ) に Debian パッケージからのインストール方法などを追記
 - https://github.com/tsukumijima/px4_drv/pull/27 をマージし、新しいカーネルをインストールしたときに、DKMS の後処理が使用中のドライバをアンロードしてしまう問題を修正 (v0.5.3 以降)
 - https://github.com/tsukumijima/px4_drv/pull/29 をマージし、Ubuntu 24.04 で DKMS の後処理が `99-px4video.rules` と `it930x-firmware.bin` を削除してしまう問題を修正 (v0.5.4 以降)
+- `px4-drv-dkms` パッケージの更新時に initramfs を自動で再生成するトリガーを追加 (v0.7.2 以降)
+- `driver` と `pcsc` の `make uninstall` を改善し、旧カーネルに残ったモジュールの削除・明示された `INSTALL_DIR` の尊重・空白を含むパスへの対応を追加 (v0.7.2 以降)
 
 ## 対応デバイス
 
@@ -328,17 +338,17 @@ px4_drv は、Linux 4.15 (Ubuntu 18.04 の初期カーネル) 以降のカーネ
 Debian パッケージを使用してインストールすると依存パッケージも自動インストールされるほか、DKMS のソースコード管理も透過的に行われます。  
 Ubuntu / Debian 環境では Debian パッケージを使用してインストールすることを強く推奨します。
 
-	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-dkms_0.7.1_all.deb
-	$ sudo apt install -y ./px4-drv-dkms_0.7.1_all.deb
+	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-dkms_0.7.2_all.deb
+	$ sudo apt install -y ./px4-drv-dkms_0.7.2_all.deb
 
 上記コマンドで、px4_drv の Debian パッケージをインストールできます。
 
 > [!TIP]  
 > 手動で Debian パッケージを生成することもできます。  
-> `./build_deb.sh` を実行すると、`./build_deb.sh` の一つ上層のディレクトリに `px4-drv-dkms_0.7.1_all.deb` という名前の Debian パッケージが生成されます。  
+> `./build_deb.sh` を実行すると、`./build_deb.sh` の一つ上層のディレクトリに `px4-drv-dkms_0.7.2_all.deb` という名前の Debian パッケージが生成されます。  
 > ```
 > $ ./build_deb.sh
-> $ sudo apt install -y ../px4-drv-dkms_0.7.1_all.deb
+> $ sudo apt install -y ../px4-drv-dkms_0.7.2_all.deb
 > ```
 > 上記コマンドで、生成した px4_drv の Debian パッケージをインストールできます。
 
@@ -346,9 +356,9 @@ Ubuntu / Debian 環境では Debian パッケージを使用してインスト�
 
 gcc, make, カーネルソース/ヘッダ, dkms がインストールされている必要があります。
 
-	$ sudo cp -a ./ /usr/src/px4_drv-0.7.1
-	$ sudo dkms add px4_drv/0.7.1
-	$ sudo dkms install px4_drv/0.7.1
+	$ sudo cp -a ./ /usr/src/px4_drv-0.7.2
+	$ sudo dkms add px4_drv/0.7.2
+	$ sudo dkms install px4_drv/0.7.2
 
 #### DKMS を使用せずにインストールする
 
@@ -375,7 +385,7 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 **現在ロードされている px4_drv のバージョンは、下記のコマンドで確認できます。**
 
 	$ cat /sys/module/px4_drv/version
-	0.7.1
+	0.7.2
 
 **`lsmod` で何も表示されない場合は、下記のコマンドでカーネルモジュールを明示的にロードしてから、再度上記のコマンドを実行して確認を行ってください。**
 
@@ -453,7 +463,7 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 	$ ls /dev/sqr100video*
 	/dev/sqr100video0
 
-ISDB-T・ISDB-S と、拡張 ioctl による J.83 Annex B を受信できます (Linux 版は実機では未確認)。
+ISDB-T・ISDB-S と、拡張 ioctl による J.83 Annex B を受信できます (Linux 版の実機でも受信と内蔵カードリーダーを確認済み)。
 
 ##### PIXELA PIX-DT295 / Sony torne CECH-ZD1J を接続した場合
 
@@ -498,8 +508,8 @@ PIX-DT295 は ISDB-T と ISDB-S、CECH-ZD1J は ISDB-T (UHF 13〜62ch) だけを
 Releases から、CPU アーキテクチャに合った Debian パッケージ (amd64 か arm64) をダウンロードし、pcscd と一緒にインストールします。  
 Ubuntu 20.04 以降と、同じ世代以降の Debian 系ディストリビューションで動作します。
 
-	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-pcsc_0.7.1_amd64.deb
-	$ sudo apt install -y ./px4-drv-pcsc_0.7.1_amd64.deb pcscd
+	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-pcsc_0.7.2_amd64.deb
+	$ sudo apt install -y ./px4-drv-pcsc_0.7.2_amd64.deb pcscd
 	$ sudo udevadm trigger --subsystem-match=px4card
 	$ sudo udevadm settle
 	$ sudo systemctl restart pcscd
@@ -614,8 +624,8 @@ Mirakurun の公式イメージには pcscd 用ドライバが入っていない
 ```dockerfile
 # arm64 環境では "amd64" を "arm64" に変更してください
 FROM chinachu/mirakurun:latest
-ADD https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-pcsc_0.7.1_amd64.deb /tmp/
-RUN dpkg -i /tmp/px4-drv-pcsc_0.7.1_amd64.deb && rm /tmp/px4-drv-pcsc_0.7.1_amd64.deb
+ADD https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-pcsc_0.7.2_amd64.deb /tmp/
+RUN dpkg -i /tmp/px4-drv-pcsc_0.7.2_amd64.deb && rm /tmp/px4-drv-pcsc_0.7.2_amd64.deb
 ```
 
 完了したら、ホストの pcscd を停止します。
@@ -689,8 +699,8 @@ px4-drv-pcsc をインストールしていない場合は、この手順は不�
 #### DKMS を使用してインストールした場合
 
 	$ sudo modprobe -r px4_drv
-	$ sudo dkms remove px4_drv/0.7.1 --all
-	$ sudo rm -rf /usr/src/px4_drv-0.7.1
+	$ sudo dkms remove px4_drv/0.7.2 --all
+	$ sudo rm -rf /usr/src/px4_drv-0.7.2
 
 > [!IMPORTANT]  
 > **Debian パッケージや DKMS でのアンインストールでは、ロード中のカーネルモジュールはアンロードされません。**  

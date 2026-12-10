@@ -4,7 +4,7 @@
 # libstdc++ と libgcc を静的にリンクして依存を glibc だけにし、必要な glibc の版を満たす Debian 系の環境で使えるようにする
 # 出力先は DKMS の deb (build_deb.sh) と同じく、リポジトリの1つ上のディレクトリ
 
-set -CEuo pipefail
+set -CEeuo pipefail
 
 cd "$(dirname "$0")"
 
@@ -33,6 +33,10 @@ fi
 
 # 参照している glibc のシンボルの版のうち、最も新しいものを必要な版にする
 glibc_version=$(objdump -T "$library" | awk '/\*UND\*/' | grep -o -E 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+if [[ -z "$glibc_version" ]]; then
+    echo "Failed to detect required glibc version for $library" >&2
+    exit 1
+fi
 
 # 配布用のライブラリにはデバッグ情報が不要なので、依存する版を調べた後で取り除く
 strip --strip-unneeded "$library"

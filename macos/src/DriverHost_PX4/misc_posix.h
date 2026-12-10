@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sched.h>
+#include <time.h>
 
 // ---------------------------------------------------------------------------
 // Linux kernel build-system macro stub (used by driver/print_format.h)
@@ -111,6 +112,17 @@ static inline void _px4_set_realtime_priority(void)
 // Sleep
 // ---------------------------------------------------------------------------
 static inline void Sleep(unsigned int ms) { usleep(ms * 1000u); }
+
+// ---------------------------------------------------------------------------
+// GetTickCount64
+// ---------------------------------------------------------------------------
+// 共有コードは経過時間の差分だけに使うため、時刻の変更で戻らない単調時計から算出する
+static inline unsigned long long GetTickCount64(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned long long)ts.tv_sec * 1000ull + (unsigned long long)ts.tv_nsec / 1000000ull;
+}
 
 // ---------------------------------------------------------------------------
 // Mutex (maps Linux kernel mutex semantics to POSIX)

@@ -172,8 +172,6 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 	/* カードのコマンドを知らないカーネルモジュールは ENOTTY を返す */
 	if (device->old_module)
 		return Failure(ENOTTY);
-	auto &value = *static_cast<__u32 *>(argument);
-	auto &frame = *static_cast<px4_card_frame *>(argument);
 	switch (command) {
 	case PX4_CARD_POWER_ON:
 		if (device->power_failures) {
@@ -187,12 +185,13 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 		device->powered = false;
 		return 0;
 	case PX4_CARD_DETECT:
+		assert(argument != nullptr);
 		if (device->detect_failures) {
 			device->detect_failures--;
 			return Failure(device->detect_error);
 		}
 		/* PX-W3U4 は基板電源が切れると、カードを抜いていても挿入済みの値を返す */
-		value = !device->powered || device->present;
+		*static_cast<__u32 *>(argument) = !device->powered || device->present;
 		return 0;
 	}
 	if (!device->powered)
@@ -204,12 +203,16 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 		device->rx.assign(std::begin(atr), std::end(atr));
 		return 0;
 	case PX4_CARD_SET_BAUDRATE:
-		assert(value == 9600);
+		assert(argument != nullptr);
+		assert(*static_cast<__u32 *>(argument) == 9600);
 		return 0;
 	case PX4_CARD_RX_READY:
-		value = !device->rx.empty();
+		assert(argument != nullptr);
+		*static_cast<__u32 *>(argument) = !device->rx.empty();
 		return 0;
 	case PX4_CARD_READ: {
+		assert(argument != nullptr);
+		auto &frame = *static_cast<px4_card_frame *>(argument);
 		assert(frame.length);
 		const auto length = std::min<std::size_t>(frame.length, device->rx.size());
 		for (std::size_t i = 0; i < length; i++) {
@@ -219,7 +222,9 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 		frame.length = length;
 		return 0;
 	}
-	case PX4_CARD_WRITE:
+	case PX4_CARD_WRITE: {
+		assert(argument != nullptr);
+		auto &frame = *static_cast<px4_card_frame *>(argument);
 		assert(frame.length);
 		device->writes++;
 		if (device->error) {
@@ -235,6 +240,7 @@ extern "C" int __wrap_ioctl(int fd, unsigned long command, ...)
 			device->sequence ^= 1;
 		}
 		return 0;
+	}
 	default:
 		return Failure(ENOTTY);
 	}
