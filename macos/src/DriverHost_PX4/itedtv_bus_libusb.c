@@ -33,6 +33,7 @@ struct itedtv_usb_context {
 	uint32_t num_works;
 	struct itedtv_usb_work *works;
 	volatile int streaming;
+	uint32_t in_flight;
 	pthread_t worker_thread;
 	bool worker_running;
 };
@@ -120,20 +121,33 @@ static void LIBUSB_CALL itedtv_usb_transfer_callback(struct libusb_transfer *tra
 {
 	struct itedtv_usb_work *work = (struct itedtv_usb_work *)transfer->user_data;
 	struct itedtv_usb_context *ctx = work->ctx;
+	itedtv_bus_stream_handler_t handler = NULL;
+	void *handler_ctx = NULL;
 
-	if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
-		if (transfer->actual_length > 0 && ctx->stream_handler && ctx->streaming)
-			ctx->stream_handler(ctx->handler_ctx, transfer->buffer,
-			                    (uint32_t)transfer->actual_length);
+	pthread_mutex_lock(&ctx->lock);
+	if (transfer->status == LIBUSB_TRANSFER_COMPLETED &&
+	    transfer->actual_length > 0 && ctx->streaming) {
+		handler = ctx->stream_handler;
+		handler_ctx = ctx->handler_ctx;
 	}
+	pthread_mutex_unlock(&ctx->lock);
 
+	if (handler)
+		handler(handler_ctx, transfer->buffer, (uint32_t)transfer->actual_length);
+
+	pthread_mutex_lock(&ctx->lock);
 	work->submitted = false;
+	if (ctx->in_flight > 0)
+		ctx->in_flight--;
 
 	if (ctx->streaming) {
 		int ret = libusb_submit_transfer(transfer);
-		if (ret == 0)
+		if (ret == 0) {
 			work->submitted = true;
+			ctx->in_flight++;
+		}
 	}
+	pthread_mutex_unlock(&ctx->lock);
 }
 
 static void *itedtv_usb_worker(void *arg)
@@ -200,6 +214,11 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus,
 	/* Allocate transfer buffers and libusb_transfer objects */
 	uint32_t i;
 	for (i = 0; i < num; i++) {
+		if (ctx->works[i].buffer && ctx->works[i].size != buf_size) {
+			free(ctx->works[i].buffer);
+			ctx->works[i].buffer = NULL;
+			ctx->works[i].size = 0;
+		}
 		if (!ctx->works[i].buffer) {
 			ctx->works[i].buffer = malloc(buf_size);
 			if (!ctx->works[i].buffer)
@@ -233,6 +252,7 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus,
 	ctx->streaming = 1;
 
 	/* Submit all transfers */
+	uint32_t submitted = 0;
 	for (i = 0; i < ctx->num_urb; i++) {
 		int ret = libusb_submit_transfer(ctx->works[i].transfer);
 		if (ret) {
@@ -242,12 +262,33 @@ static int itedtv_usb_start_streaming(struct itedtv_bus *bus,
 			break;
 		}
 		ctx->works[i].submitted = true;
+		ctx->in_flight++;
+		submitted++;
+	}
+
+	if (!submitted) {
+		ctx->streaming = 0;
+		pthread_mutex_unlock(&ctx->lock);
+		return -EIO;
 	}
 
 	/* Start the event handler thread */
 	if (pthread_create(&ctx->worker_thread, NULL, itedtv_usb_worker, ctx)) {
 		ctx->streaming = 0;
+		for (uint32_t j = 0; j < ctx->num_urb; j++) {
+			if (ctx->works[j].submitted && ctx->works[j].transfer)
+				libusb_cancel_transfer(ctx->works[j].transfer);
+		}
 		pthread_mutex_unlock(&ctx->lock);
+		for (int tries = 0; tries < 200; tries++) {
+			pthread_mutex_lock(&ctx->lock);
+			uint32_t pending = ctx->in_flight;
+			pthread_mutex_unlock(&ctx->lock);
+			if (pending == 0)
+				break;
+			struct timeval tv = { 0, 10000 };
+			libusb_handle_events_timeout(NULL, &tv);
+		}
 		return -ECHILD;
 	}
 
@@ -284,9 +325,16 @@ static int itedtv_usb_stop_streaming(struct itedtv_bus *bus)
 		ctx->worker_running = false;
 	}
 
-	/* Drain any remaining events */
-	struct timeval tv = { 0, 10000 };
-	libusb_handle_events_timeout(NULL, &tv);
+	/* Drain remaining events until all cancelled transfers complete */
+	for (int tries = 0; tries < 200; tries++) {
+		pthread_mutex_lock(&ctx->lock);
+		uint32_t pending = ctx->in_flight;
+		pthread_mutex_unlock(&ctx->lock);
+		if (pending == 0)
+			break;
+		struct timeval tv = { 0, 10000 };
+		libusb_handle_events_timeout(NULL, &tv);
+	}
 
 	pthread_mutex_lock(&ctx->lock);
 	ctx->stream_handler = NULL;

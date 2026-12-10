@@ -63,8 +63,14 @@ void DriverHost::Run(unsigned int idle_timeout_sec)
 	ctrl_server_.reset(new px4::CtrlServer(receiver_manager_));
 	stream_server_.reset(new px4::StreamServer(receiver_manager_));
 
-	ctrl_server_->Start();
-	stream_server_->Start();
+	if (!ctrl_server_->Start() || !stream_server_->Start()) {
+		stream_server_->Stop();
+		ctrl_server_->Stop();
+		::flock(g_lock_fd, LOCK_UN);
+		::close(g_lock_fd);
+		g_lock_fd = -1;
+		throw DriverHostError("DriverHost::Run: failed to start IPC servers");
+	}
 
 	if (idle_timeout_sec)
 		msg_info("DriverHost_PX4 started. (idle timeout: %u sec)\n", idle_timeout_sec);
@@ -114,7 +120,6 @@ void DriverHost::Run(unsigned int idle_timeout_sec)
 	::flock(g_lock_fd, LOCK_UN);
 	::close(g_lock_fd);
 	g_lock_fd = -1;
-	::unlink(kLockFile);
 }
 
 } // namespace px4

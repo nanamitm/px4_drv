@@ -211,12 +211,20 @@ void DeviceManager::Add(const std::wstring &path,
 
 void DeviceManager::Remove(const std::wstring &path)
 {
-	std::lock_guard<std::mutex> lock(mtx_);
+	std::shared_ptr<DeviceBase> removed;
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
 
-	if (!Exists(path)) return;
+		auto it = devices_.find(path);
+		if (it == devices_.end()) return;
 
-	devices_.at(path)->SetAvailability(false);
-	devices_.erase(path);
+		removed = std::move(it->second);
+		removed->SetAvailability(false);
+		/* 一覧から消した直後の失敗も抜去として区別させるため、WinUSB 版と同じく一覧のロックの下で記録する */
+		receiver_manager_.MarkRemoved(path);
+		devices_.erase(it);
+	}
+	removed.reset();
 }
 
 bool DeviceManager::Exists(const std::wstring &path) const

@@ -35,6 +35,7 @@ inline bool ReadControlCommand(Pipe &pipe, std::uint8_t *buffer,
  case CtrlCmdCode::OPEN: fixed = sizeof(CtrlOpenCmd); break;
  case CtrlCmdCode::GET_INFO: fixed = sizeof(CtrlReceiverInfoCmd); break;
  case CtrlCmdCode::SET_CAPTURE: fixed = sizeof(CtrlCaptureCmd); break;
+ case CtrlCmdCode::PURGE_STREAM: fixed = sizeof(CtrlPurgeStreamCmd); break;
  case CtrlCmdCode::TUNE: fixed = sizeof(CtrlTuneCmd); break;
  case CtrlCmdCode::CHECK_LOCK: fixed = sizeof(CtrlCheckLockCmd); break;
  case CtrlCmdCode::SET_LNB_VOLTAGE: fixed = sizeof(CtrlLnbVoltageCmd); break;

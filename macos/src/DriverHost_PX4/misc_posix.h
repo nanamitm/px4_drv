@@ -259,10 +259,11 @@ static inline HANDLE CreateEventW(void *attr, int manual_reset, int initial_stat
 {
 	(void)attr; (void)manual_reset; (void)name;
 	struct _px4_event *ev = (struct _px4_event *)malloc(sizeof(*ev));
-	if (!ev) return INVALID_HANDLE_VALUE;
+	if (!ev) return NULL;
 	int fds[2];
-	if (pipe(fds) < 0) { free(ev); return INVALID_HANDLE_VALUE; }
+	if (pipe(fds) < 0) { free(ev); return NULL; }
 	fcntl(fds[0], F_SETFL, O_NONBLOCK);
+	fcntl(fds[1], F_SETFL, O_NONBLOCK);
 	fcntl(fds[0], F_SETFD, FD_CLOEXEC);
 	fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 	ev->read_fd  = fds[0];
@@ -276,7 +277,8 @@ static inline int SetEvent(HANDLE h)
 	if (!h || h == INVALID_HANDLE_VALUE) return 0;
 	struct _px4_event *ev = (struct _px4_event *)h;
 	char b = 1;
-	return (int)(write(ev->write_fd, &b, 1) == 1);
+	ssize_t r = write(ev->write_fd, &b, 1);
+	return (int)(r == 1 || (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)));
 }
 
 static inline int ResetEvent(HANDLE h)
@@ -406,7 +408,21 @@ inline int wcscpy_s(wchar_t (&dst)[N], const wchar_t *src)
 template<std::size_t N>
 inline int wcscat_s(wchar_t (&dst)[N], const wchar_t *src)
 {
-	wcscat(dst, src);
+	if (!src || N == 0)
+		return EINVAL;
+	std::size_t dst_len = wcsnlen(dst, N);
+	if (dst_len >= N) {
+		dst[0] = L'\0';
+		return EINVAL;
+	}
+	std::size_t avail = N - dst_len - 1;
+	std::size_t src_len = wcsnlen(src, avail + 1);
+	if (src_len > avail) {
+		wcsncpy(dst + dst_len, src, avail);
+		dst[N - 1] = L'\0';
+		return ERANGE;
+	}
+	memcpy(dst + dst_len, src, (src_len + 1) * sizeof(wchar_t));
 	return 0;
 }
 

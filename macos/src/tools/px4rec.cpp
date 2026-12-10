@@ -50,6 +50,7 @@
 #include <signal.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <sys/un.h>
 
 extern char **environ;
@@ -157,6 +158,7 @@ static bool start_driver_host_if_needed()
 		_exit(0);
 	}
 
+	while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
 	return true;
 }
 
@@ -220,6 +222,7 @@ static bool send_all(int fd, const void *buf, std::size_t size)
 	const char *p = static_cast<const char *>(buf);
 	while (size > 0) {
 		ssize_t n = send(fd, p, size, MSG_NOSIGNAL);
+		if (n < 0 && errno == EINTR) continue;
 		if (n <= 0) return false;
 		p    += n;
 		size -= static_cast<std::size_t>(n);
@@ -232,6 +235,7 @@ static bool recv_all(int fd, void *buf, std::size_t size)
 	char *p = static_cast<char *>(buf);
 	while (size > 0) {
 		ssize_t n = recv(fd, p, size, 0);
+		if (n < 0 && errno == EINTR) continue;
 		if (n <= 0) return false;
 		p    += n;
 		size -= static_cast<std::size_t>(n);
