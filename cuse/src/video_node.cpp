@@ -322,6 +322,10 @@ void VideoNode::OnIoctl(fuse_req_t req, int cmd, void *arg, struct fuse_file_inf
             return;
         }
         std::lock_guard<std::mutex> state(self.state_mutex_);
+        if (!self.available_) {
+            fuse_reply_err(req, EIO);
+            return;
+        }
         if (!self.tuned_) {
             fuse_reply_err(req, EAGAIN);
             return;
@@ -388,7 +392,7 @@ int VideoNode::SetParams(const ptxt_params &params)
 int VideoNode::TuneParams()
 {
     std::lock_guard<std::mutex> state(state_mutex_);
-    if (failed_)
+    if (!available_ || failed_)
         return -EIO;
     if (!params_system_)
         return -EINVAL;
@@ -405,7 +409,7 @@ int VideoNode::TuneParams()
 int VideoNode::SetChannel(const ptx_freq &freq)
 {
     std::lock_guard<std::mutex> state(state_mutex_);
-    if (failed_)
+    if (!available_ || failed_)
         return -EIO;
     tuned_ = false;
     cn_cached_ = false;
@@ -420,7 +424,7 @@ int VideoNode::SetChannel(const ptx_freq &freq)
 int VideoNode::ReadCn(std::uint32_t &raw)
 {
     std::lock_guard<std::mutex> state(state_mutex_);
-    if (failed_)
+    if (!available_ || failed_)
         return -EIO;
     if (!tuned_)
         return -EAGAIN;

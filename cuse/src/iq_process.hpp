@@ -49,6 +49,7 @@ private:
     siano::HelperOutput output_state_;
     std::thread writer_, reader_;
     std::mutex mutex_;
+    std::mutex pid_mutex_;
     std::condition_variable queued_;
     std::deque<std::vector<std::uint8_t>> queue_;
     std::vector<std::vector<std::uint8_t>> spare_;

@@ -35,12 +35,16 @@ inline int ChannelToTune(std::uint32_t system, const ptx_freq &freq, Tune &tune)
     }
     if (system != PTX_ISDB_T_SYSTEM)
         return -EINVAL;
+    std::int64_t khz = 0;
     if ((freq.freq_no >= 3 && freq.freq_no <= 12) || (freq.freq_no >= 22 && freq.freq_no <= 62))
-        tune.khz = 93143 + freq.freq_no * 6000 + freq.slot + (freq.freq_no == 12 ? 2000 : 0);
+        khz = 93143LL + static_cast<std::int64_t>(freq.freq_no) * 6000LL + static_cast<std::int64_t>(freq.slot) + (freq.freq_no == 12 ? 2000LL : 0LL);
     else if (freq.freq_no >= 63 && freq.freq_no <= 112)
-        tune.khz = 95143 + freq.freq_no * 6000 + freq.slot;
+        khz = 95143LL + static_cast<std::int64_t>(freq.freq_no) * 6000LL + static_cast<std::int64_t>(freq.slot);
     else
         return -EINVAL;
+    if (khz <= 0 || khz > 0xffffffffLL)
+        return -EINVAL;
+    tune.khz = static_cast<std::uint32_t>(khz);
     return 0;
 }
 
