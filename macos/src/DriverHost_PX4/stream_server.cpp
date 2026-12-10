@@ -9,6 +9,7 @@
 #include "msg.h"
 #include "command.hpp"
 #include "command_reader.hpp"
+#include "stream_frame.hpp"
 #include "misc_posix.h"
 
 namespace px4 {
@@ -44,7 +45,7 @@ void StreamServer::StreamConnection::Worker() noexcept
 	}
 	std::size_t size = config_.in_buffer_size;
 	std::unique_ptr<std::uint8_t[]> buf(new std::uint8_t[size]);
-	px4::ReceiverBase *receiver = nullptr;
+	std::shared_ptr<px4::ReceiverBase::StreamBuffer> stream_buf;
 	std::unique_ptr<std::thread> stream_th;
 
 	while (true) {
@@ -57,24 +58,31 @@ void StreamServer::StreamConnection::Worker() noexcept
 
 		switch (cmd->cmd) {
 		case px4::command::DataCmdCode::SET_DATA_ID:
-			if (receiver) break;
+		case px4::command::DataCmdCode::SET_DATA_ID_FRAMED:
+			if (stream_buf) break;
 
-			receiver = receiver_manager_.SearchByDataId(cmd->data_id);
-			if (!receiver) { ret = false; break; }
+			/* 受信機ではなくバッファを保持し、受信機の解放後も参照先を残す */
+			stream_buf = receiver_manager_.BindStream(cmd->data_id);
+			if (!stream_buf) { ret = false; break; }
 
-			receiver->GetStreamBuffer()->PrepareRead();
+			stream_buf->PrepareRead();
 			try {
 				stream_th.reset(new std::thread(
 					&px4::StreamServer::StreamConnection::StreamWorker,
 					this,
-					receiver->GetStreamBuffer()));
+					stream_buf,
+					cmd->cmd == px4::command::DataCmdCode::SET_DATA_ID_FRAMED));
 			} catch (...) {
 				ret = false;
 			}
 			break;
 
 		case px4::command::DataCmdCode::PURGE:
-			if (receiver) receiver->GetStreamBuffer()->Purge();
+			if (!stream_buf) break;
+
+			/* 初期化を諦めた場合は前チャンネルの TS が残るため、記録に残す */
+			if (!stream_buf->Purge())
+				msg_err("px4::StreamServer::StreamConnection::Worker: Purge() failed.\n");
 			break;
 
 		default:
@@ -87,8 +95,8 @@ void StreamServer::StreamConnection::Worker() noexcept
 
 	/* 接続終了時はホスト全体の停止を待たず、詰まった送信も取り消す */
 	SetEvent(stream_quit_event_);
-	if (receiver && stream_th) {
-		receiver->GetStreamBuffer()->StopRequest();
+	if (stream_th) {
+		stream_buf->StopRequest();
 		stream_th->join();
 		stream_th.reset();
 	}
@@ -97,15 +105,22 @@ void StreamServer::StreamConnection::Worker() noexcept
 }
 
 void StreamServer::StreamConnection::StreamWorker(
-	std::shared_ptr<px4::ReceiverBase::StreamBuffer> stream_buf) noexcept
+	std::shared_ptr<px4::ReceiverBase::StreamBuffer> stream_buf, bool framed) noexcept
 {
 	msg_dbg("px4::StreamServer::StreamConnection::StreamWorker\n");
 
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
-	stream_buf->HandleRead(
+	stream_buf->HandleReadWithEpoch(
 		config_.out_buffer_size / 4,
-		[this](const void *buf, std::size_t size) {
+		[this, framed](const void *buf, std::size_t size, std::uint32_t epoch) {
+			if (framed) {
+				if (!size || size > px4::StreamFrameMax) return false;
+				const px4::StreamFrameHeader header{px4::StreamFrameMagic, epoch, static_cast<std::uint32_t>(size)};
+				std::size_t written = 0;
+				if (!conn_->Write(&header, sizeof(header), written, stream_quit_event_) || written != sizeof(header))
+					return false;
+			}
 			return conn_->Write(buf, size, size, stream_quit_event_);
 		});
 
