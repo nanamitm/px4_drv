@@ -16,16 +16,19 @@ NotifyIcon::NotifyIcon(LPCWSTR icon_name, std::wstring tip)
 	param_(new CreateParam(icon_name, tip)),
 	mtx_(),
 	cond_(),
+	done_(false),
 	ready_(false),
 	th_(&px4::NotifyIcon::Worker, this)
 {
 	std::unique_lock<std::mutex> lock(mtx_);
 
-	cond_.wait(lock);
-	param_.release();
+	cond_.wait(lock, [this] { return done_; });
+	param_.reset();
 
 	if (!ready_.load()) {
 		lock.unlock();
+		if (th_.joinable())
+			th_.join();
 		throw NotifyIconError("px4::NotifyIcon::NotifyIcon: failed.");
 	}
 }
@@ -113,19 +116,31 @@ void NotifyIcon::Worker()
 	wc.hIconSm = nullptr;
 
 	if (!RegisterClassExW(&wc)) {
-		ready_.store(false);
+		{
+			std::lock_guard<std::mutex> lock(mtx_);
+			ready_.store(false);
+			done_ = true;
+		}
 		cond_.notify_all();
 		return;
 	}
 
 	hwnd_ = CreateWindowExW(0, class_name, nullptr, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, HWND_MESSAGE, nullptr, hinst_, this);
 	if (!hwnd_) {
-		ready_.store(false);
+		{
+			std::lock_guard<std::mutex> lock(mtx_);
+			ready_.store(false);
+			done_ = true;
+		}
 		cond_.notify_all();
 		return;
 	}
 
-	ready_.store(true);
+	{
+		std::lock_guard<std::mutex> lock(mtx_);
+		ready_.store(true);
+		done_ = true;
+	}
 	cond_.notify_all();
 
 	while (GetMessage(&msg, nullptr, 0, 0) > 0) {
