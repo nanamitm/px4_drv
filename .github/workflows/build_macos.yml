@@ -1,0 +1,42 @@
+name: Build and Test macOS DriverHost
+
+# macOS 版は WinUSB 版と driver/ のソースを共有してビルドするため、共有側の変更でも検証する
+on:
+  pull_request:
+    branches:
+      - develop
+    paths:
+      - '.github/workflows/build_macos.yml'
+      - 'macos/**'
+      - 'winusb/src/DriverHost_PX4/**'
+      - 'winusb/src/common/**'
+      - 'driver/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build and Test (${{ matrix.os }}, ${{ matrix.config }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple Silicon と Intel では Homebrew の配置先が異なるため、双方で libusb の検出を確認する
+        os: [macos-latest, macos-15-intel]
+        config: [Debug, Release]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: brew install libusb pkg-config
+
+      - name: Configure
+        run: cmake -S macos -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} -j "$(sysctl -n hw.ncpu)"
+
+      - name: Test
+        run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
