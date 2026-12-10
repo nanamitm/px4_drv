@@ -152,6 +152,20 @@ fail:
 	return ret;
 }
 
+/* read() で待つ間の起床条件
+ * リングバッファへの書き込みは、受信の開始後に read() か poll() が呼ばれた時点で始まる
+ * 受信の停止中に read() へ入ると入口の ringbuffer_ready_read() は失敗し、その直後に START されると、書き込みが始まらないままデータを待ち続ける
+ * START は待っている利用者を起こすため、起床のたびにここで書き込みの開始をやり直す (書き込み中と停止中は何もしない) */
+static bool ptx_chrdev_read_wakeable(struct ptx_chrdev *chrdev,
+				     struct ptx_chrdev_group *group)
+{
+	ringbuffer_ready_read(chrdev->ringbuf);
+
+	return likely(ringbuffer_is_readable(chrdev->ringbuf)) ||
+	       unlikely(!ringbuffer_is_running(chrdev->ringbuf)) ||
+	       unlikely(!atomic_read(&group->available));
+}
+
 static ssize_t ptx_chrdev_read(struct file *file,
 			       char __user *buf, size_t count, loff_t *ppos)
 {
@@ -182,9 +196,7 @@ static ssize_t ptx_chrdev_read(struct file *file,
 				break;
 			}
 		} else if (wait_event_interruptible(chrdev->ringbuf_wait,
-					     likely(ringbuffer_is_readable(chrdev->ringbuf)) ||
-					     unlikely(!ringbuffer_is_running(chrdev->ringbuf)) ||
-					     unlikely(!atomic_read(&group->available)))) {
+					     ptx_chrdev_read_wakeable(chrdev, group))) {
 			if (unlikely(remain == count))
 				ret = -EINTR;
 
