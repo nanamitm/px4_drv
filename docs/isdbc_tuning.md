@@ -101,7 +101,9 @@ ISDB-C の TS1 以降の行は、TSMF を使わない搬送波では選局に失
 
 TSMF を使わない ISDB-C は、既存の ioctl で選局できます。  
 `PTX_SET_SYSTEM_MODE` で放送方式を `PTX_ISDB_C_SYSTEM` にしてから、`PTX_SET_CHANNEL` の `freq_no` に物理チャンネル番号 (0〜112) を、`slot` に周波数の補正値 (kHz) を指定します。  
-この方法では、TSMF の搬送波は TS0 を受信します。
+この方法では、TSMF の搬送波は TS0 を受信します。  
+ISDB-C を選局した後に同じデバイスで地デジや BS/CS を選局するには、`PTX_SET_SYSTEM_MODE` に `PTX_UNSPECIFIED_SYSTEM` (`0`) を指定し、`PTX_SET_CHANNEL` のチャンネル番号から放送方式を判定する既定の動作へ戻します。  
+以前の版のカーネルモジュールはこの指定を `EINVAL` で拒否していたため、古いモジュールとも組み合わせる受信ソフトウェアは、`EINVAL` のときにデバイスを閉じて開き直します (閉じた時点で ISDB-C と J.83 Annex B の指定は既定の動作へ戻ります)。
 
 TSMF の TS1 以降と J.83 Annex B は、拡張 ioctl を次の順に呼び出して選局します。  
 拡張 ioctl で選局できるのは ISDB-C と J.83 Annex B だけで、地デジと BS/CS は既存の ioctl で選局します。
