@@ -14,7 +14,8 @@ struct Pair {
  int fds[2];
  Pair() { Check(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0); }
  ~Pair() { for (int fd : fds) if (fd >= 0) close(fd); }
- px4::Pipe TakePipe() { int fd = fds[0]; fds[0] = -1; return px4::Pipe(reinterpret_cast<HANDLE>(static_cast<intptr_t>(fd))); }
+ // Pipe の HANDLE は fd + 1 を保持する (fd 0 を未接続の NULL と区別するため)
+ px4::Pipe TakePipe() { int fd = fds[0]; fds[0] = -1; return px4::Pipe(reinterpret_cast<HANDLE>(static_cast<intptr_t>(fd) + 1)); }
 };
 static void Send(int fd, const void *buf, std::size_t size)
 {
