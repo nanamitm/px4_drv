@@ -73,6 +73,9 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 - コピー型の `GetTsStream()` で、呼び出し元のバッファを越えて TS を書き込むことがある問題を修正 (v0.7.0 以降)
 - DriverHost_PX4 のログファイルの末尾に、前回起動時のログが残る問題を修正 (v0.7.0 以降)
 - PX-M1UR などの USB バスパワーで動作するチューナーで、内蔵カードリーダーを使っている間に未使用の受信回路へ給電され、同じ PC に接続した別のチューナーの受信品質が下がることがある問題を修正 (v0.7.1 以降)
+- PX4 系チューナー (PX-W3U4 / PX-Q3U4 / PX-W3PE4 / PX-Q3PE4 / PX-W3PE5 / PX-Q3PE5) で、地デジ 2系統目 (T1) の受信中に 1系統目 (T0) を初めて選局すると T1 の映像が乱れる問題を修正 (v0.7.2 以降)
+- DriverHost_PX4 のアイドル終了と次の BonDriver のオープンや内蔵カードリーダー接続が重なって失敗する競合を解消 (v0.7.2 以降)
+- PX4 系の 2基連動構成で相方の電源投入に失敗したときに受信機と電源の状態を戻さない問題と、R850 / RT710 初期化失敗時のロック未破棄を修正 (v0.7.2 以降)
 - 受信中に USB を抜き差ししたとき、BonDriver が挿し直した機器の受信機へつなぎ直し、チャンネルを変えずに受信を再開するように改善。抜去した機器の破棄を待つ間に、挿し直した機器の認識が止まる問題も修正。PX-W3U4・XIT-SQR100・PIX-DT295・RTL-SDR・PX-BCUD・PX-S1UD・torne・GV-MVP/XZ3・MSi2500 で確認済み。詳細と未確認の機種は[抜去後の受信機のつなぎ直し](winusb/docs/receiver-reconnect-after-removal.md)を参照
 - 内蔵カードリーダーへの `SCardReconnect()` が、挿し直した機器ではなく抜去した機器へつながり続け、復号を再開できない問題を修正
 
@@ -143,6 +146,11 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - PX-M1UR などの USB バスパワーで動作するチューナーで、内蔵カードリーダーを使っている間に未使用の受信回路へ給電され、同じ PC に接続した別のチューナーの受信品質が下がることがある問題を修正 (v0.7.1 以降)
 - 内蔵カードリーダーのカード検出が一時的に失敗すると、録画中の復号がその録画の終わりまで再開しなくなることがある問題を修正 (v0.7.1 以降)
 - pcscd の起動時や USB の接続直後に、内蔵カードリーダーが認識されないことがある問題を修正 (v0.7.1 以降)
+- https://github.com/tsukumijima/px4_drv/pull/47 をマージし、厳格なプロトタイプ宣言が必要な環境でのビルド互換性を改善 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/48 をマージし、`O_NONBLOCK` 読み出し・`poll()` による受信通知・ISDB-S 相対 TS 番号の境界検査・ロック確認時の I2C エラー伝播を修正 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/49 をマージし、復調器のロック状態・地上波の部分受信フラグ・ISDB-S の TMCC TSID 一覧を取得する ioctl を追加 (v0.7.2 以降)
+- https://github.com/tsukumijima/px4_drv/pull/56 をマージし、PX4 系チューナーで地デジ 2系統目 (T1) の受信中に 1系統目 (T0) を初めて選局すると T1 の映像が乱れる問題を修正 (v0.7.2 以降)
+- PX4 系の 2基連動構成で相方の電源投入に失敗したときに受信機と電源の状態を戻さない問題と、R850 / RT710 初期化失敗時のロック未破棄を修正 (v0.7.2 以降)
 
 #### ビルド・ドキュメント
 
@@ -151,6 +159,8 @@ PLEX PX-S1UD（USB ID `3275:0080`）向けに、WinUSB を直接使う地デジ1
 - README (このページ) に Debian パッケージからのインストール方法などを追記
 - https://github.com/tsukumijima/px4_drv/pull/27 をマージし、新しいカーネルをインストールしたときに、DKMS の後処理が使用中のドライバをアンロードしてしまう問題を修正 (v0.5.3 以降)
 - https://github.com/tsukumijima/px4_drv/pull/29 をマージし、Ubuntu 24.04 で DKMS の後処理が `99-px4video.rules` と `it930x-firmware.bin` を削除してしまう問題を修正 (v0.5.4 以降)
+- `px4-drv-dkms` パッケージの更新時に initramfs を自動で再生成するトリガーを追加 (v0.7.2 以降)
+- `driver` と `pcsc` の `make uninstall` を改善し、旧カーネルに残ったモジュールの削除・明示された `INSTALL_DIR` の尊重・空白を含むパスへの対応を追加 (v0.7.2 以降)
 
 ## 対応デバイス
 
@@ -328,17 +338,17 @@ px4_drv は、Linux 4.15 (Ubuntu 18.04 の初期カーネル) 以降のカーネ
 Debian パッケージを使用してインストールすると依存パッケージも自動インストールされるほか、DKMS のソースコード管理も透過的に行われます。  
 Ubuntu / Debian 環境では Debian パッケージを使用してインストールすることを強く推奨します。
 
-	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-dkms_0.7.1_all.deb
-	$ sudo apt install -y ./px4-drv-dkms_0.7.1_all.deb
+	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-dkms_0.7.2_all.deb
+	$ sudo apt install -y ./px4-drv-dkms_0.7.2_all.deb
 
 上記コマンドで、px4_drv の Debian パッケージをインストールできます。
 
 > [!TIP]  
 > 手動で Debian パッケージを生成することもできます。  
-> `./build_deb.sh` を実行すると、`./build_deb.sh` の一つ上層のディレクトリに `px4-drv-dkms_0.7.1_all.deb` という名前の Debian パッケージが生成されます。  
+> `./build_deb.sh` を実行すると、`./build_deb.sh` の一つ上層のディレクトリに `px4-drv-dkms_0.7.2_all.deb` という名前の Debian パッケージが生成されます。  
 > ```
 > $ ./build_deb.sh
-> $ sudo apt install -y ../px4-drv-dkms_0.7.1_all.deb
+> $ sudo apt install -y ../px4-drv-dkms_0.7.2_all.deb
 > ```
 > 上記コマンドで、生成した px4_drv の Debian パッケージをインストールできます。
 
@@ -346,9 +356,9 @@ Ubuntu / Debian 環境では Debian パッケージを使用してインスト�
 
 gcc, make, カーネルソース/ヘッダ, dkms がインストールされている必要があります。
 
-	$ sudo cp -a ./ /usr/src/px4_drv-0.7.1
-	$ sudo dkms add px4_drv/0.7.1
-	$ sudo dkms install px4_drv/0.7.1
+	$ sudo cp -a ./ /usr/src/px4_drv-0.7.2
+	$ sudo dkms add px4_drv/0.7.2
+	$ sudo dkms install px4_drv/0.7.2
 
 #### DKMS を使用せずにインストールする
 
@@ -375,7 +385,7 @@ gcc, make, カーネルソース/ヘッダ, dkms がインストールされて�
 **現在ロードされている px4_drv のバージョンは、下記のコマンドで確認できます。**
 
 	$ cat /sys/module/px4_drv/version
-	0.7.1
+	0.7.2
 
 **`lsmod` で何も表示されない場合は、下記のコマンドでカーネルモジュールを明示的にロードしてから、再度上記のコマンドを実行して確認を行ってください。**
 
@@ -498,8 +508,8 @@ PIX-DT295 は ISDB-T と ISDB-S、CECH-ZD1J は ISDB-T (UHF 13〜62ch) だけを
 Releases から、CPU アーキテクチャに合った Debian パッケージ (amd64 か arm64) をダウンロードし、pcscd と一緒にインストールします。  
 Ubuntu 20.04 以降と、同じ世代以降の Debian 系ディストリビューションで動作します。
 
-	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-pcsc_0.7.1_amd64.deb
-	$ sudo apt install -y ./px4-drv-pcsc_0.7.1_amd64.deb pcscd
+	$ wget https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-pcsc_0.7.2_amd64.deb
+	$ sudo apt install -y ./px4-drv-pcsc_0.7.2_amd64.deb pcscd
 	$ sudo udevadm trigger --subsystem-match=px4card
 	$ sudo udevadm settle
 	$ sudo systemctl restart pcscd
@@ -614,8 +624,8 @@ Mirakurun の公式イメージには pcscd 用ドライバが入っていない
 ```dockerfile
 # arm64 環境では "amd64" を "arm64" に変更してください
 FROM chinachu/mirakurun:latest
-ADD https://github.com/tsukumijima/px4_drv/releases/download/v0.7.1/px4-drv-pcsc_0.7.1_amd64.deb /tmp/
-RUN dpkg -i /tmp/px4-drv-pcsc_0.7.1_amd64.deb && rm /tmp/px4-drv-pcsc_0.7.1_amd64.deb
+ADD https://github.com/tsukumijima/px4_drv/releases/download/v0.7.2/px4-drv-pcsc_0.7.2_amd64.deb /tmp/
+RUN dpkg -i /tmp/px4-drv-pcsc_0.7.2_amd64.deb && rm /tmp/px4-drv-pcsc_0.7.2_amd64.deb
 ```
 
 完了したら、ホストの pcscd を停止します。
@@ -689,8 +699,8 @@ px4-drv-pcsc をインストールしていない場合は、この手順は不�
 #### DKMS を使用してインストールした場合
 
 	$ sudo modprobe -r px4_drv
-	$ sudo dkms remove px4_drv/0.7.1 --all
-	$ sudo rm -rf /usr/src/px4_drv-0.7.1
+	$ sudo dkms remove px4_drv/0.7.2 --all
+	$ sudo rm -rf /usr/src/px4_drv-0.7.2
 
 > [!IMPORTANT]  
 > **Debian パッケージや DKMS でのアンインストールでは、ロード中のカーネルモジュールはアンロードされません。**  
