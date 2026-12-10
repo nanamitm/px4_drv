@@ -6,7 +6,9 @@
 #include <string.h>
 #if defined(_WIN32) || defined(_WIN64)
 #include <io.h>
+#include <share.h>
 #else
+#include <strings.h>
 #include <unistd.h>
 #endif
 #include <fcntl.h>
@@ -16,7 +18,13 @@
 #include "tsv.h"
 #include "crc32.h"
 
-#define le32_load(p)	(*((uint8_t *)(p)) | *(((uint8_t *)(p)) + 1) << 8 | *(((uint8_t *)(p)) + 2) << 16 | *(((uint8_t *)(p)) + 3) << 24)
+static inline uint32_t le32_load(const uint8_t *p)
+{
+	return (uint32_t)p[0]
+	     | ((uint32_t)p[1] << 8)
+	     | ((uint32_t)p[2] << 16)
+	     | ((uint32_t)p[3] << 24);
+}
 
 enum fw_target {
 	FW_TARGET_UNKNOWN = 0,
@@ -229,33 +237,44 @@ static int output_firmware(struct fwinfo *fi, const uint8_t *buf, unsigned long 
 	if (align < 4)
 		align = 4;
 
-	if (size < partition_ofs + 1) {
+	if (partition_ofs >= size) {
 		fprintf(stderr, "Invalid file size.\n");
 		return -1;
 	}
 
 	n = buf[partition_ofs];
 
-	if (size < segment_ofs + (n * align * 2)) {
+	if (segment_ofs > size || (size_t)n * (size_t)align * 2 > size - segment_ofs) {
+		fprintf(stderr, "Invalid file size.\n");
+		return -1;
+	}
+
+	if (code_ofs > size) {
 		fprintf(stderr, "Invalid file size.\n");
 		return -1;
 	}
 
 	for (i = 0; i < n; i++) {
-		uint32_t type;
+		uint32_t type, seg_len;
+		size_t entry_ofs = (size_t)segment_ofs + ((size_t)i * (size_t)align * 2);
 
-		type = le32_load(&buf[segment_ofs + (i * align * 2)]);
+		type = le32_load(&buf[entry_ofs]);
 
 		if (type != 0x01) {
 			fprintf(stderr, "This driver's firmware is not supported.\n");
 			return -1;
 		}
 
-		code_len += le32_load(&buf[segment_ofs + (i * align * 2) + (align * 1)]);
+		seg_len = le32_load(&buf[entry_ofs + (size_t)align]);
+		if (seg_len > size - code_ofs - code_len) {
+			fprintf(stderr, "Invalid file size.\n");
+			return -1;
+		}
+		code_len += seg_len;
 	}
 
-	if (size < code_ofs + code_len) {
-		fprintf(stderr, "Invalid file size.\n");
+	if (!code_len) {
+		fprintf(stderr, "Invalid firmware length.\n");
 		return -1;
 	}
 
@@ -279,13 +298,16 @@ static int output_firmware(struct fwinfo *fi, const uint8_t *buf, unsigned long 
 		return -1;
 	}
 
-	if (fwrite(&buf[code_ofs], code_len, 1, fp) < 1) {
+	if (fwrite(&buf[code_ofs], 1, code_len, fp) != code_len) {
 		fprintf(stderr, "Failed to write to file '%s'.\n", path);
 		fclose(fp);
 		return -1;
 	}
 
-	fclose(fp);
+	if (fclose(fp) != 0) {
+		fprintf(stderr, "Failed to close file '%s'.\n", path);
+		return -1;
+	}
 
 	return 0;
 }
@@ -389,9 +411,10 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "Driver description: %s\n", fi[i].desc);
 
 			ret = output_firmware(&fi[i], buf, size, out);
-			if (!ret)
-				fprintf(stderr, "OK.\n");
+			if (ret)
+				goto fail;
 
+			fprintf(stderr, "OK.\n");
 			break;
 		}
 	}
